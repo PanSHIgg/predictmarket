@@ -12,3 +12,11 @@ coverage/
 /contracts/lib/
 /contracts/out/
 /.local/
+
+# Local development notes
+/AGENTS.md
+/API_DESIGN.md
+/BUILD_PLAN.md
+/architecture.md
+/progress.md
+/spec/README.md
