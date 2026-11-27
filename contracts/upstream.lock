@@ -1,3 +1,11 @@
-# Sources for C1/C3 integration; the bootstrap does not vendor or deploy them.
+# Pinned sources for the CTF, NegRisk, UMA and Foundry builds.
+# Format: name repository revision [subpath]. Revisions must be full 40-character commit hashes.
+# If contracts/upstream-manifests/<name>.txt exists, only those files are kept after extraction.
 gnosis-ctf https://github.com/gnosis/conditional-tokens-contracts.git eeefca66eb46c800a9aaab88db2064a99026fde5
+openzeppelin-solidity https://github.com/OpenZeppelin/openzeppelin-contracts.git 132e442c1f5c857d2929fc2d5c5f08a3274a1910
+openzeppelin-contracts https://github.com/OpenZeppelin/openzeppelin-contracts.git dc44c9f1a4c3b10af99492eed84f83ed244203f6 contracts
+forge-std https://github.com/foundry-rs/forge-std.git 77041d2ce690e692d6e03cc812b57d1ddaa4d505
 neg-risk-adapter https://github.com/Polymarket/neg-risk-ctf-adapter.git f78b35b0863b4308a431ca307d06f49b2ea65e78
+solmate https://github.com/transmissions11/solmate.git bfc9c25865a274a7827fea5abf6e4fb64fc64e6c
+uma-protocol https://github.com/UMAprotocol/protocol.git f878572fad3b0a6d9973ed701cbd69800b39b9f5 packages/core/contracts
+uma-ctf-adapter https://github.com/Polymarket/uma-ctf-adapter.git 7f7dccd745023f908ae2c43717ae906b3d16872d src

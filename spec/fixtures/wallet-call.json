@@ -1,0 +1,34 @@
+{
+  "owner": "0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf",
+  "types": {
+    "EIP712Domain": [
+      {"name": "name", "type": "string"},
+      {"name": "version", "type": "string"},
+      {"name": "chainId", "type": "uint256"},
+      {"name": "verifyingContract", "type": "address"}
+    ],
+    "WalletCall": [
+      {"name": "target", "type": "address"},
+      {"name": "dataHash", "type": "bytes32"},
+      {"name": "nonce", "type": "uint256"},
+      {"name": "deadline", "type": "uint256"},
+      {"name": "relayer", "type": "address"}
+    ]
+  },
+  "domain": {
+    "name": "PredictMarket Smart Account",
+    "version": "1",
+    "chainId": 31337,
+    "verifyingContract": "0x0000000000000000000000000000000000004051"
+  },
+  "message": {
+    "target": "0x0000000000000000000000000000000000004033",
+    "dataHash": "0x7da0f14cd406d72600df1a680bcfd6c96e89e18d61672a7ad63fb367e5691b58",
+    "nonce": "0",
+    "deadline": "1893456000",
+    "relayer": "0x0000000000000000000000000000000000004052"
+  },
+  "data": "0x095ea7b3000000000000000000000000000000000000000000000000000000000000403100000000000000000000000000000000000000000000000000000000005b8d80",
+  "authorizationHash": "0x76d60c07a2744d3aef80a5745f626ae07bb4cdc6213df67aee4c1aae47132c7d",
+  "signature": "0xab082f73807afca1b13e8483c7710fa484dac04d159f0255a781131151c9921a6fec1fd78220d572dde4f4ecc60f1e0dfa1ce7d129e787a2ab5165d091f2f6fe1c"
+}

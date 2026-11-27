@@ -10,6 +10,7 @@ interface IDemoExchange {
         uint256 makerAmount;
         uint256 takerAmount;
         uint256 deadline;
+        uint16 maxFeeRateBps;
     }
 
     struct MakerFill {
@@ -25,10 +26,12 @@ interface IDemoExchange {
         bytes32 indexed makerOrderHash,
         uint8 kind,
         uint8 yesPriceTick,
-        uint256 shares
+        uint256 shares,
+        uint256 feeAmount
     );
 
     function hashOrder(Order calldata order) external view returns (bytes32);
+    function cancelOrder(Order calldata order) external returns (bytes32 orderHash);
 
     function matchOrders(
         bytes32 conditionId,

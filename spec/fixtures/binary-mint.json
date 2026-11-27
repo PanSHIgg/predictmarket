@@ -9,9 +9,11 @@
     "closesAt": "2030-01-01T00:00:00Z",
     "tickSize": "0.01",
     "sizeStep": "0.01",
+    "feeRateBps": 500,
+    "feeReceiver": "0x0000000000000000000000000000000000004050",
     "signingDomain": {
       "name": "PredictMarket CTF Exchange",
-      "version": "1",
+      "version": "2",
       "chainId": 31337,
       "verifyingContract": "0x0000000000000000000000000000000000004031"
     }
@@ -63,6 +65,10 @@
       {
         "name": "deadline",
         "type": "uint256"
+      },
+      {
+        "name": "maxFeeRateBps",
+        "type": "uint16"
       }
     ]
   },
@@ -74,7 +80,8 @@
         "ctf": "0x0000000000000000000000000000000000004032",
         "tradeCollateral": "0x0000000000000000000000000000000000004033",
         "positionCollateral": "0x0000000000000000000000000000000000004033",
-        "reporter": "0x0000000000000000000000000000000000004034"
+        "registry": "0x0000000000000000000000000000000000004034",
+        "umaCtfAdapter": "0x0000000000000000000000000000000000004035"
       }
     }
   },
@@ -105,22 +112,23 @@
     "batchId": "example-mint-1",
     "conditionId": "0x0000000000000000000000000000000000000000000000000000000000000001",
     "taker": {
-      "orderHash": "0xa7d0015f8655131249e410d868db28066fe2bc219eb97579c933cb6febe08cc3",
+      "orderHash": "0x8f8c8ae49c87535a4ff892d37aecd3375a4355f580d1aeffc62d638a5a2cddde",
       "order": {
         "salt": "2",
         "maker": "0x2B5AD5c4795c026514f8317c7a215E218DcCD6cF",
         "tokenId": "102",
         "side": 0,
-        "makerAmount": "2400000",
+        "makerAmount": "2700000",
         "takerAmount": "6000000",
-        "deadline": "1893456000"
+        "deadline": "1893456000",
+        "maxFeeRateBps": 500
       },
-      "signature": "0x837c866d546810a2c6c475738d90cb4f2ae72ce29126bc24159bc9e7d3abc5d92fb201edd52a8b56176fa2d2a0f4945461db7e665b61f0c91c4e59b64ccf19601c"
+      "signature": "0x66658e04e0a839a64bbb2f4ec6e79d12479e22eeb9be10f2871c33c67a7464862561834b174b0b95af95ef8122b602fb8ca308b7bb46e58b75aaae04f66592db1b"
     },
     "fills": [
       {
         "maker": {
-          "orderHash": "0xb642e501d94c6dd1b3d8839da26825a27989508f7daaeb8e2ccd4eae2fd8e026",
+          "orderHash": "0xb2f81add735466d3530bf0f2a15f1dd239213ec910362e0ff142c6d69361a21b",
           "order": {
             "salt": "1",
             "maker": "0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf",
@@ -128,15 +136,22 @@
             "side": 0,
             "makerAmount": "6000000",
             "takerAmount": "10000000",
-            "deadline": "1893456000"
+            "deadline": "1893456000",
+            "maxFeeRateBps": 500
           },
-          "signature": "0x16f98b3a395d05748dbea9c3e7255c6446d4d3000cc4e9961917798c1d3ec0c66aac95523b69e43d13b016c25701b74e68a631cecf4d61bd325226a10b7e9d951b"
+          "signature": "0x9e73bfeca312689dadb2668bee523917352813284d5e1e791b7962d8b5eb72892f80f31dff6e4f04edad337c69a6135cd0ecd1b7539906ba27283c401b3ebef31b"
         },
         "kind": 1,
         "shares": "6000000",
         "yesPriceTick": 60
       }
     ]
+  },
+  "expectedSettlement": {
+    "makerQuoteAmount": "3600000",
+    "takerQuoteAmount": "2400000",
+    "takerFeeAmount": "72000",
+    "lockedCollateral": "6000000"
   },
   "result": {
     "batchId": "example-mint-1",
@@ -146,7 +161,7 @@
     "blockHash": "0x0000000000000000000000000000000000000000000000000000000000000042"
   },
   "makerOrder": {
-    "orderHash": "0xb642e501d94c6dd1b3d8839da26825a27989508f7daaeb8e2ccd4eae2fd8e026",
+    "orderHash": "0xb2f81add735466d3530bf0f2a15f1dd239213ec910362e0ff142c6d69361a21b",
     "revision": "2",
     "unmatchedShares": "4000000",
     "pendingShares": "0",

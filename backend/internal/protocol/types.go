@@ -16,15 +16,16 @@ const (
 	Merge
 )
 
-// Order uses decimal strings for EIP-712 unsigned integers wider than uint8.
+// Order encodes EIP-712 uint256 fields as decimal strings.
 type Order struct {
-	Salt        string `json:"salt"`
-	Maker       string `json:"maker"`
-	TokenID     string `json:"tokenId"`
-	Side        Side   `json:"side"`
-	MakerAmount string `json:"makerAmount"`
-	TakerAmount string `json:"takerAmount"`
-	Deadline    string `json:"deadline"`
+	Salt          string `json:"salt"`
+	Maker         string `json:"maker"`
+	TokenID       string `json:"tokenId"`
+	Side          Side   `json:"side"`
+	MakerAmount   string `json:"makerAmount"`
+	TakerAmount   string `json:"takerAmount"`
+	Deadline      string `json:"deadline"`
+	MaxFeeRateBps uint16 `json:"maxFeeRateBps"`
 }
 
 type SignedOrder struct {

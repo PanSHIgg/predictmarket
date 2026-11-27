@@ -1,17 +1,29 @@
 SHELL := /bin/bash
 .DEFAULT_GOAL := check
 
-.PHONY: install check api worker web anvil db-up db-stop
+.PHONY: install check contracts-install contracts-test contracts-abi contracts-smoke api worker web anvil db-up db-stop
 
-install:
+install: contracts-install
 	cd apps/web && pnpm install --frozen-lockfile
 
-check:
+check: contracts-test
 	cd backend && go test -race ./...
-	cd contracts && forge build
 	python3 scripts/check-order-fixture.py
 	cd apps/web && NEXT_TELEMETRY_DISABLED=1 pnpm build
 	docker compose config --quiet
+
+contracts-install:
+	bash scripts/install-contract-deps.sh
+
+contracts-test:
+	cd contracts && forge test
+
+contracts-abi:
+	cd contracts && forge build --skip test --skip script
+	python3 scripts/export-contracts.py
+
+contracts-smoke: contracts-abi
+	python3 scripts/smoke-contracts.py
 
 api:
 	cd backend && go run ./cmd/api
