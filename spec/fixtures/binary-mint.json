@@ -1,0 +1,156 @@
+{
+  "market": {
+    "marketId": "binary-fixture",
+    "eventId": "fixture",
+    "kind": "BINARY",
+    "conditionId": "0x0000000000000000000000000000000000000000000000000000000000000001",
+    "yesTokenId": "101",
+    "noTokenId": "102",
+    "closesAt": "2030-01-01T00:00:00Z",
+    "tickSize": "0.01",
+    "sizeStep": "0.01",
+    "signingDomain": {
+      "name": "PredictMarket CTF Exchange",
+      "version": "1",
+      "chainId": 31337,
+      "verifyingContract": "0x0000000000000000000000000000000000004031"
+    }
+  },
+  "types": {
+    "EIP712Domain": [
+      {
+        "name": "name",
+        "type": "string"
+      },
+      {
+        "name": "version",
+        "type": "string"
+      },
+      {
+        "name": "chainId",
+        "type": "uint256"
+      },
+      {
+        "name": "verifyingContract",
+        "type": "address"
+      }
+    ],
+    "Order": [
+      {
+        "name": "salt",
+        "type": "uint256"
+      },
+      {
+        "name": "maker",
+        "type": "address"
+      },
+      {
+        "name": "tokenId",
+        "type": "uint256"
+      },
+      {
+        "name": "side",
+        "type": "uint8"
+      },
+      {
+        "name": "makerAmount",
+        "type": "uint256"
+      },
+      {
+        "name": "takerAmount",
+        "type": "uint256"
+      },
+      {
+        "name": "deadline",
+        "type": "uint256"
+      }
+    ]
+  },
+  "deployment": {
+    "chainId": 31337,
+    "profiles": {
+      "BINARY": {
+        "exchange": "0x0000000000000000000000000000000000004031",
+        "ctf": "0x0000000000000000000000000000000000004032",
+        "tradeCollateral": "0x0000000000000000000000000000000000004033",
+        "positionCollateral": "0x0000000000000000000000000000000000004033",
+        "reporter": "0x0000000000000000000000000000000000004034"
+      }
+    }
+  },
+  "bookSnapshot": {
+    "conditionId": "0x0000000000000000000000000000000000000000000000000000000000000001",
+    "bookSeq": "1",
+    "bids": [
+      {
+        "tick": 60,
+        "shares": "10000000"
+      }
+    ],
+    "asks": []
+  },
+  "bookDelta": {
+    "type": "book.delta",
+    "conditionId": "0x0000000000000000000000000000000000000000000000000000000000000001",
+    "bookSeq": "2",
+    "changes": [
+      {
+        "side": "BID",
+        "tick": 60,
+        "shares": "4000000"
+      }
+    ]
+  },
+  "intent": {
+    "batchId": "example-mint-1",
+    "conditionId": "0x0000000000000000000000000000000000000000000000000000000000000001",
+    "taker": {
+      "orderHash": "0xa7d0015f8655131249e410d868db28066fe2bc219eb97579c933cb6febe08cc3",
+      "order": {
+        "salt": "2",
+        "maker": "0x2B5AD5c4795c026514f8317c7a215E218DcCD6cF",
+        "tokenId": "102",
+        "side": 0,
+        "makerAmount": "2400000",
+        "takerAmount": "6000000",
+        "deadline": "1893456000"
+      },
+      "signature": "0x837c866d546810a2c6c475738d90cb4f2ae72ce29126bc24159bc9e7d3abc5d92fb201edd52a8b56176fa2d2a0f4945461db7e665b61f0c91c4e59b64ccf19601c"
+    },
+    "fills": [
+      {
+        "maker": {
+          "orderHash": "0xb642e501d94c6dd1b3d8839da26825a27989508f7daaeb8e2ccd4eae2fd8e026",
+          "order": {
+            "salt": "1",
+            "maker": "0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf",
+            "tokenId": "101",
+            "side": 0,
+            "makerAmount": "6000000",
+            "takerAmount": "10000000",
+            "deadline": "1893456000"
+          },
+          "signature": "0x16f98b3a395d05748dbea9c3e7255c6446d4d3000cc4e9961917798c1d3ec0c66aac95523b69e43d13b016c25701b74e68a631cecf4d61bd325226a10b7e9d951b"
+        },
+        "kind": 1,
+        "shares": "6000000",
+        "yesPriceTick": 60
+      }
+    ]
+  },
+  "result": {
+    "batchId": "example-mint-1",
+    "revision": "1",
+    "status": "CONFIRMED",
+    "txHash": "0x0000000000000000000000000000000000000000000000000000000000000041",
+    "blockHash": "0x0000000000000000000000000000000000000000000000000000000000000042"
+  },
+  "makerOrder": {
+    "orderHash": "0xb642e501d94c6dd1b3d8839da26825a27989508f7daaeb8e2ccd4eae2fd8e026",
+    "revision": "2",
+    "unmatchedShares": "4000000",
+    "pendingShares": "0",
+    "confirmedShares": "6000000",
+    "closedUnfilledShares": "0"
+  }
+}
