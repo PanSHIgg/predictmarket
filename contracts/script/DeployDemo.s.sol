@@ -6,6 +6,7 @@ import {BinaryMarketRegistry} from "../src/BinaryMarketRegistry.sol";
 import {DemoExchange} from "../src/DemoExchange.sol";
 import {FixedEventRegistry} from "../src/FixedEventRegistry.sol";
 import {MockUSD} from "../src/MockUSD.sol";
+import {NegRiskEventOperator} from "../src/NegRiskEventOperator.sol";
 import {SmartAccountFactory} from "../src/SmartAccountFactory.sol";
 import {IConditionalTokens} from "../src/ctf/IConditionalTokens.sol";
 import {INegRiskAdapter} from "../src/interfaces/INegRiskAdapter.sol";
@@ -23,6 +24,7 @@ import {
     UmaFixedPointUnsigned
 } from "../src/interfaces/IUmaProtocol.sol";
 import {UmaGovernance} from "../src/uma/UmaGovernance.sol";
+import {MarketUmaCtfAdapter} from "../src/uma/MarketUmaCtfAdapter.sol";
 
 /// @notice Full local-stack deployment. `umaAdmin` is the local stand-in for the production UMA governance /
 /// Polymarket operational multisig boundary: it receives every durable oracle/emergency privilege, while the
@@ -39,6 +41,7 @@ contract DeployDemo is Script {
     uint256 internal constant FINAL_FEE = 500_000;
     uint256 internal constant OO_LIVENESS = 120;
     uint64 internal constant PHASE_LENGTH = 60;
+    uint256 internal constant NEG_RISK_DELAY = 60;
 
     struct UmaDeployment {
         IUmaFinder finder;
@@ -82,7 +85,7 @@ contract DeployDemo is Script {
 
         vm.startBroadcast(deployer);
         CoreDeployment memory core = _deployCore(deployer, marketAdmin, adapterVault, umaAdmin);
-        OracleDeployment memory oracle = _deployOracleStack(core, deployer, marketAdmin, umaAdmin);
+        OracleDeployment memory oracle = _deployOracleStack(core, marketAdmin, umaAdmin);
         _stakeVoters(core.uma, voterOne, voterTwo, voterThree);
         _deployExchanges(oracle, marketAdmin, operator);
         wrappedCollateral = core.negRisk.wcol();
@@ -107,19 +110,13 @@ contract DeployDemo is Script {
         core.uma = _deployUma(deployer, address(core.usd), umaAdmin);
     }
 
-    function _deployOracleStack(CoreDeployment memory core, address deployer, address marketAdmin, address umaAdmin)
+    function _deployOracleStack(CoreDeployment memory core, address marketAdmin, address umaAdmin)
         private
         returns (OracleDeployment memory oracle)
     {
-        bytes memory operatorCode = vm.getCode("NegRiskOperator.sol:NegRiskOperator");
-        bytes memory umaAdapterCode = vm.getCode("UmaCtfAdapter.sol:UmaCtfAdapter");
-        oracle.operator_ = INegRiskOperator(_create(abi.encodePacked(operatorCode, abi.encode(address(core.negRisk)))));
-        oracle.binaryUma = IUmaCtfAdapter(
-            _create(abi.encodePacked(umaAdapterCode, abi.encode(address(core.ctf), address(core.uma.finder))))
-        );
-        oracle.negRiskUma = IUmaCtfAdapter(
-            _create(abi.encodePacked(umaAdapterCode, abi.encode(address(oracle.operator_), address(core.uma.finder))))
-        );
+        oracle.operator_ = new NegRiskEventOperator(core.negRisk, umaAdmin, NEG_RISK_DELAY);
+        oracle.binaryUma = new MarketUmaCtfAdapter(address(core.ctf), core.uma.finder, umaAdmin, false);
+        oracle.negRiskUma = new MarketUmaCtfAdapter(address(oracle.operator_), core.uma.finder, address(0), true);
         oracle.operator_.setOracle(address(oracle.negRiskUma));
 
         oracle.binary = new BinaryMarketRegistry(
@@ -129,16 +126,7 @@ contract DeployDemo is Script {
             core.negRisk, oracle.operator_, oracle.negRiskUma, marketAdmin, REWARD, PROPOSAL_BOND, OO_LIVENESS
         );
 
-        // The registry must remain an operator admin so createEvent can atomically prepare markets/questions.
-        // Durable emergency/pause administration belongs exclusively to the local governance stand-in. Because the
-        // deployer and umaAdmin are required to differ, this unconditional handoff leaves no deployer admin behind.
-        oracle.operator_.addAdmin(address(oracle.fixedEvent));
-        oracle.operator_.addAdmin(umaAdmin);
-        oracle.operator_.renounceAdmin();
-        oracle.binaryUma.addAdmin(umaAdmin);
-        oracle.binaryUma.renounceAdmin();
-        oracle.negRiskUma.addAdmin(umaAdmin);
-        oracle.negRiskUma.renounceAdmin();
+        oracle.operator_.setRegistry(address(oracle.fixedEvent));
     }
 
     function _stakeVoters(UmaDeployment memory uma, address voterOne, address voterTwo, address voterThree) private {

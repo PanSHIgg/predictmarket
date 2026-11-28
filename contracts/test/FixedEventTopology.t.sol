@@ -3,10 +3,12 @@ pragma solidity 0.8.34;
 
 import {FixedEventRegistry} from "../src/FixedEventRegistry.sol";
 import {MockUSD} from "../src/MockUSD.sol";
+import {NegRiskEventOperator} from "../src/NegRiskEventOperator.sol";
 import {IConditionalTokens} from "../src/ctf/IConditionalTokens.sol";
 import {INegRiskAdapter} from "../src/interfaces/INegRiskAdapter.sol";
 import {INegRiskOperator} from "../src/interfaces/INegRiskOperator.sol";
 import {IUmaCtfAdapter} from "../src/interfaces/IUmaCtfAdapter.sol";
+import {MarketUmaCtfAdapter} from "../src/uma/MarketUmaCtfAdapter.sol";
 import {UmaIntegration} from "./helpers/UmaIntegration.sol";
 
 contract FixedEventTopologyTest is UmaIntegration {
@@ -16,11 +18,8 @@ contract FixedEventTopologyTest is UmaIntegration {
         UmaCore memory core = _deployUmaCore(address(usd));
         INegRiskAdapter adapter =
             INegRiskAdapter(deployCode("NegRiskAdapter.sol:NegRiskAdapter", abi.encode(ctf, usd, address(0x1003))));
-        INegRiskOperator operator_ =
-            INegRiskOperator(deployCode("NegRiskOperator.sol:NegRiskOperator", abi.encode(address(adapter))));
-        IUmaCtfAdapter umaAdapter = IUmaCtfAdapter(
-            deployCode("UmaCtfAdapter.sol:UmaCtfAdapter", abi.encode(address(operator_), address(core.finder)))
-        );
+        INegRiskOperator operator_ = new NegRiskEventOperator(adapter, UMA_GOVERNANCE, NEG_RISK_DELAY);
+        IUmaCtfAdapter umaAdapter = new MarketUmaCtfAdapter(address(operator_), core.finder, address(0), true);
 
         vm.expectRevert(FixedEventRegistry.InvalidConfiguration.selector);
         new FixedEventRegistry(

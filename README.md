@@ -7,42 +7,36 @@ PredictMarket 是一个以 **Polymarket 为参考蓝本** 的预测市场项目�
 - 基于 ERC-1271 智能账户与 relay 的 gasless 登录/交易体验；
 - 中心化限价订单簿 + 链上原子结算的混合交易形态；
 - 支持二元市场与“多选其一” NegRisk 市场；
-- 后端、数据库、前端与运维部署按实际开发计划逐步落地。
+- 后端、数据库、前端与运维部署的完整工程化落地。
 
 > 参考对象：<https://polymarket.com/>  
 > 该项目不是对 Polymarket 的复制粘贴，而是按其行为与机制做工程化重实现。
 
-## 当前阶段
+## 当前状态
 
-当前仓库处于 **Wave 5 oracle hardening 完成状态**：链上核心机制、三 voter DVM quorum 和权限收敛已经实现并通过 Foundry 与本地 Anvil smoke 验证，包括：
+链上核心机制已经实现并通过 Foundry 测试与本地 Anvil 端到端 smoke 验证，包括：
 
 - 二元市场的 MINT / MERGE / Complementary 原子撮合结算；
 - NegRisk 多选市场的 split / convert / redeem 机制；
 - ERC-1271 智能账户与 relay 交易；
 - EIP-712 订单签名与回放保护；
 - UMA OO 提议/争议、二次争议后 DVM commit/reveal、结算和赎回；
-- NegRisk operator 的延迟两阶段落地。
+- NegRisk 先收集各选项结果，再按唯一赢家原子写入整个事件的赔付。
 
-详细的阶段拆解见 `BUILD_PLAN.md`，当前进度见 `progress.md`。
+后端、数据库与前端仍在开发中。
 
 ## 仓库结构
 
-- `contracts/`：Foundry 合约工程
+- `contracts/`：Foundry 合约工程（含 vendored 的上游 UMA / Polymarket 源码与 sha256 校验清单）
+- `backend/`：Go 后端
+- `apps/`：前端应用
 - `scripts/`：构建、导出、fixture 校验、smoke 脚本
 - `spec/`：规格与签名/结算 fixture
-- `BUILD_PLAN.md`：实施计划
-- `API_DESIGN.md`：后端 API 设计草案
-- `progress.md`：当前开发进度
+- `compose.yaml`：本地开发服务（PostgreSQL + Anvil devnet）
 
 ## 开发环境约定
 
-**必须使用 WSL Ubuntu** 执行构建、测试和本地链操作。
-
-参考约束见 `AGENTS.md`。推荐方式是：
-
-```bash
-wsl.exe --distribution ubuntu --cd /mnt/e/workspace/github/predictmarket -- bash -lc '<command>'
-```
+构建、测试和本地链操作需要在 Linux 环境中执行（开发时使用 WSL2 Ubuntu）；Go、Node/pnpm、Foundry、Docker 均使用 Linux 版本。本地服务（数据库与 Anvil devnet）由 `compose.yaml` 提供。
 
 ## 合约架构（当前真实版本）
 
@@ -60,26 +54,27 @@ wsl.exe --distribution ubuntu --cd /mnt/e/workspace/github/predictmarket -- bash
 
 - `OptimisticOracleV2`：permissionless 价格提议与争议入口；
 - `VotingV2`：DVM commit/reveal 投票；
-- `UmaCtfAdapter`：把 CTF 问题接入 OO，并在争议后 reset；
-- `NegRiskOperator`：把 adapter 结果落地到 NegRisk 市场，且有 `DELAY_PERIOD` 与 emergency 路径。
+- `MarketUmaCtfAdapter`：项目的 OO V2 requester，经提议回调校验闭市时间和价格，保留争议后重开及 DVM 路径；
+- `NegRiskEventOperator`：收集各选项的 UMA 报告，校验完整性及唯一赢家，等待后一次性写入 CTF。
 
 关键语义：
 
-- `closeTime` 不由 OO 直接拒绝过早 propose；它写入 ancillary data，并由交易所/登记系统约束交易结束时间。
-- `UNKNOWN = 0.5 ether` 在二元市场下会触发半额赎回；在 NegRisk 场景会被 operator 视为非法并走恢复路径。
-- 二次争议后 reward 进入 refund 语义，registry 侧可通过 `sweepRewardToken` 回收。
-- `UmaCtfAdapter` 的 emergency pause/flag 有 `EMERGENCY_SAFETY_PERIOD = 2 days`，只有在该期限到达后才能由 oracle admin 写入 emergency payouts。当前锁定的 vendored `NegRiskOperator.DELAY_PERIOD` 为 **0**：代码仍保留 report→resolveQuestion 两阶段调用与 emergency 分支，但本仓库 pin 的上游版本没有额外延迟窗口，文档不得把它描述为非零安全期。
+- `closeTime` 写入链上状态和 ancillary data。OO 回调拒绝闭市前的提议；交易所拒绝闭市或已落地赔付的市场。二元建市可安全复用已经准备但未结算的同一 CTF 条件。
+- 二元市场允许 `UNKNOWN = 0.5 ether`，按半额赎回。NegRisk 只接受 YES/NO 提议；DVM 返回不支持的价格时，adapter 用该请求退回的 reward 重开请求，不会写入赔付。
+- 争议后的 reward 可用于重开请求；正常落地时，尚存的退款返回 registry，管理员可通过 `sweepRewardToken` 回收。
+- NegRisk 全部报告到齐且恰好一个 YES 时，`finalizeEvent` 才能在本地 `DELAY_PERIOD = 60` 秒后原子落地。全 NO、多个 YES 或缺少报告都不会写入任何子市场的 payout。
+- 二元应急赔付至少等到闭市及 flag 中较晚时点后的两天。NegRisk 没有逐选项应急写入；治理方可在闭市后排程明确的赢家，至少等待两天后才能将整个事件原子落地。
 
 ### 本地部署信任模型与权限边界
 
 本仓库只部署本地测试栈，不声称复刻主网治理主体。`umaAdmin` 是本地链上对 **UMA Governor/治理边界与 Polymarket operational multisig** 的显式替身：
 
 - `Finder`、`VotingV2`、`VotingToken`、UMA `Registry`、`Store`、identifier/collateral whitelist 的 durable owner/role 全部移交给 `umaAdmin`；
-- 两个 `UmaCtfAdapter` 与 `NegRiskOperator` 的 emergency/pause admin 是 `umaAdmin`；`FixedEventRegistry` 另外保留 operator admin，因为 `createEvent` 必须原子准备 NegRisk market/question；
+- 二元 `MarketUmaCtfAdapter` 的应急权限和 `NegRiskEventOperator` 的事件应急排程权限都属于 `umaAdmin`；NegRisk requester 没有逐选项应急权限，operator 只接受绑定的 `FixedEventRegistry` 建市；
 - deployer 只在部署交易中临时持有 owner/minter/ContractCreator/admin，用脚本结束前移除或转移；不得保留投票权代币、铸币权或 emergency 权限；
 - 本地 DVM 使用三个独立 voter，各质押 `100 ether` VotingToken，GAT 为 `150 ether`、SPAT 为 50%。VotingV2 使用严格大于判断，因此单个 voter 不能结算，任意两个一致 voter 可以结算，三票中的 2-of-3 多数获胜；
 - `MockUSD` 的 market-admin minter 只是本地测试抵押品水龙头，不属于生产信任假设；
-- emergency admin 是真实 powerful key：它可以暂停/flag 并在 adapter 的 2 天 safety period 后写入结果，因此本地测试把该权限集中给 `umaAdmin` 是为了显式建模，而不是消除信任假设。
+- 应急治理方仍可延后或决定结果。本地 `MockUSD`、120 秒挑战期、DVM 投票配置和测试账户不适用于真实资金；生产需另行设计治理、保证金与挑战期，再做独立审计。
 
 ### 3. 交易与结算
 
@@ -103,11 +98,11 @@ make check
 
 其中 `make check` 包含：
 
-- `contracts-test`
-- `scripts-test`
-- `typecheck`
-- `lint`
-- `test`
+- `forge test` 合约测试；
+- `go test -race ./...` 后端测试；
+- `scripts/check-order-fixture.py` 离线订单 fixture 的独立结算重算校验；
+- 前端生产构建（`pnpm build`）；
+- `docker compose config` 校验。
 
 ### 本地 smoke
 
@@ -120,7 +115,7 @@ make contracts-smoke
 1. 启动一个 disposable loopback-only Anvil；
 2. 用新的 `DeployDemo` 八地址签名部署完整 UMA/CTF/NegRisk 栈（三个独立 voter）；
 3. 调用 `export-contracts.py` 导出 ABI 与 manifest，并做链上权限矩阵断言；
-4. 跑 binary mint、relay、NegRisk conversion、两名 voter 的 UMA 争议 commit/reveal 与赎回；
+4. 跑 binary mint、relay、NegRisk conversion、事件级唯一赢家落地、两名 voter 的 UMA 争议 commit/reveal 与赎回；
 5. 校验 `deployment.json`、ABI 数量、quorum/权限假设和关键资金守恒。
 
 ## 导出脚本
@@ -139,7 +134,7 @@ python3 scripts/export-contracts.py \
 说明：
 
 - `--broadcast` 模式需要 live local RPC，用来做 immutable 交叉校验；
-- 导出结果包含 14 个 ABI；
+- 导出结果包含 14 个 ABI；预言机对接使用 `MarketUmaCtfAdapter` 和 `NegRiskEventOperator`。旧部署不会原地更新，需重新部署并导出 ABI；
 - 若只做 ABI-only 导出，旧的 `deployment.json` 会被删除，避免 stale manifest 被误用；
 - manifest schema 已更新为显式的 `uma` + `profiles.BINARY` / `profiles.NEG_RISK` 结构。
 
@@ -167,7 +162,7 @@ run(
 - `scripts/export-contracts.py`：导出 ABI 与本地部署 manifest
 - `scripts/smoke-contracts.py`：端到端 smoke
 - `scripts/check-order-fixture.py`：校验离线订单 fixture 与独立结算重算
-- `scripts/check-go-ethereum-version.py`：校验 go-ethereum 版本约束
+- `scripts/install-contract-deps.sh`：按 pin 安装上游合约依赖并校验 sha256 清单
 
 ## 规格与 fixture
 
@@ -176,9 +171,3 @@ run(
 - 其中签名字段不可随意改动；
 - `deployment` 字段仅是元数据，用于描述当前 profile 关系；
 - 现已改为 `registry` / `umaCtfAdapter` 语义，不再使用旧 `reporter`。
-
-## 文档
-
-- `BUILD_PLAN.md`：实施计划
-- `API_DESIGN.md`：接口设计草案
-- `progress.md`：开发进度与验收记录

@@ -1,7 +1,10 @@
 SHELL := /bin/bash
 .DEFAULT_GOAL := check
 
-.PHONY: install check contracts-install contracts-test contracts-abi contracts-smoke api worker web anvil db-up db-stop
+# Prefer the gitignored machine-specific compose file when present.
+COMPOSE := docker compose -f $(shell [ -f compose.local.yaml ] && echo compose.local.yaml || echo compose.yaml)
+
+.PHONY: install check contracts-install contracts-test contracts-abi contracts-smoke api worker web anvil anvil-up anvil-stop db-up db-stop
 
 install: contracts-install
 	cd apps/web && pnpm install --frozen-lockfile
@@ -10,7 +13,7 @@ check: contracts-test
 	cd backend && go test -race ./...
 	python3 scripts/check-order-fixture.py
 	cd apps/web && NEXT_TELEMETRY_DISABLED=1 pnpm build
-	docker compose config --quiet
+	$(COMPOSE) config --quiet
 
 contracts-install:
 	bash scripts/install-contract-deps.sh
@@ -37,8 +40,14 @@ web:
 anvil:
 	anvil --host 127.0.0.1 --port "$${ANVIL_PORT:-8545}" --chain-id 31337
 
+anvil-up:
+	$(COMPOSE) up -d anvil
+
+anvil-stop:
+	$(COMPOSE) stop anvil
+
 db-up:
-	docker compose up -d --wait postgres
+	$(COMPOSE) up -d --wait postgres
 
 db-stop:
-	docker compose stop postgres
+	$(COMPOSE) stop postgres

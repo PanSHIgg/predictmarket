@@ -18,6 +18,7 @@ import {
     UmaFixedPointUnsigned
 } from "../src/interfaces/IUmaProtocol.sol";
 import {UmaGovernance} from "../src/uma/UmaGovernance.sol";
+import {MarketUmaCtfAdapter} from "../src/uma/MarketUmaCtfAdapter.sol";
 
 /// @notice Binary-only local deployment. The DVM is deployed because binary UMA disputes still require voters.
 /// `umaAdmin` is the local stand-in for production UMA/Polymarket governance and receives all durable oracle keys.
@@ -88,14 +89,7 @@ contract DeployBinary is Script {
         deployment.ctf = IConditionalTokens(_create(vm.getCode("ConditionalTokens.sol:ConditionalTokens")));
         deployment.collateral = new MockUSD(minter);
         deployment.uma = _deployUma(deployer, address(deployment.collateral), umaAdmin);
-        deployment.umaAdapter = IUmaCtfAdapter(
-            _create(
-                abi.encodePacked(
-                    vm.getCode("UmaCtfAdapter.sol:UmaCtfAdapter"),
-                    abi.encode(address(deployment.ctf), address(deployment.uma.finder))
-                )
-            )
-        );
+        deployment.umaAdapter = new MarketUmaCtfAdapter(address(deployment.ctf), deployment.uma.finder, umaAdmin, false);
         deployment.registry = new BinaryMarketRegistry(
             deployment.ctf,
             address(deployment.collateral),
@@ -105,8 +99,6 @@ contract DeployBinary is Script {
             PROPOSAL_BOND,
             OO_LIVENESS
         );
-        deployment.umaAdapter.addAdmin(umaAdmin);
-        deployment.umaAdapter.renounceAdmin();
     }
 
     function _deployUma(address deployer, address collateralToken, address umaAdmin)

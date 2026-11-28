@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.34;
 
-/// @notice ABI-compatible view of the pinned Polymarket UmaCtfAdapter implementation.
+import {IOptimisticOracleV2} from "./IUmaProtocol.sol";
+
+/// @notice Question state for the project's UMA requester.
 struct UmaQuestionData {
     uint256 requestTimestamp;
     uint256 reward;
@@ -18,6 +20,10 @@ struct UmaQuestionData {
 }
 
 interface IUmaCtfAdapter {
+    error Unauthorized();
+    error InvalidConfiguration();
+    error MarketOpen();
+    error InvalidOracleRequest();
     error NotInitialized();
     error NotFlagged();
     error NotReadyToResolve();
@@ -26,7 +32,6 @@ interface IUmaCtfAdapter {
     error UnsupportedToken();
     error Flagged();
     error Paused();
-    error SafetyPeriodPassed();
     error SafetyPeriodNotPassed();
     error PriceNotAvailable();
     error InvalidAncillaryData();
@@ -39,7 +44,8 @@ interface IUmaCtfAdapter {
         address rewardToken,
         uint256 reward,
         uint256 proposalBond,
-        uint256 liveness
+        uint256 liveness,
+        uint64 closeTime
     ) external returns (bytes32);
     function ready(bytes32 questionID) external view returns (bool);
     function resolve(bytes32 questionID) external;
@@ -47,21 +53,17 @@ interface IUmaCtfAdapter {
     function isInitialized(bytes32 questionID) external view returns (bool);
     function isFlagged(bytes32 questionID) external view returns (bool);
     function getQuestion(bytes32 questionID) external view returns (UmaQuestionData memory);
+    function closeTimes(bytes32 questionID) external view returns (uint64);
 
     function flag(bytes32 questionID) external;
     function unflag(bytes32 questionID) external;
-    function reset(bytes32 questionID) external;
     function emergencyResolve(bytes32 questionID, uint256[] calldata payouts) external;
-    function pause(bytes32 questionID) external;
-    function unpause(bytes32 questionID) external;
 
     function ctf() external view returns (address);
-    function optimisticOracle() external view returns (address);
+    function negativeRisk() external view returns (bool);
+    function optimisticOracle() external view returns (IOptimisticOracleV2);
     function EMERGENCY_SAFETY_PERIOD() external view returns (uint256);
     function YES_OR_NO_IDENTIFIER() external view returns (bytes32);
 
-    function addAdmin(address admin) external;
-    function removeAdmin(address admin) external;
-    function renounceAdmin() external;
     function isAdmin(address account) external view returns (bool);
 }

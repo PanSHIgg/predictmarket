@@ -10,7 +10,7 @@ import {IDemoExchange} from "../src/interfaces/IDemoExchange.sol";
 import {INegRiskAdapter} from "../src/interfaces/INegRiskAdapter.sol";
 import {INegRiskOperator} from "../src/interfaces/INegRiskOperator.sol";
 import {ISmartAccountRegistry} from "../src/interfaces/ISmartAccountRegistry.sol";
-import {IUmaCtfAdapter} from "../src/interfaces/IUmaCtfAdapter.sol";
+import {IUmaCtfAdapter, UmaQuestionData} from "../src/interfaces/IUmaCtfAdapter.sol";
 import {OrderTest} from "./helpers/OrderTest.sol";
 
 contract NegRiskTest is OrderTest {
@@ -18,6 +18,7 @@ contract NegRiskTest is OrderTest {
     uint256 private constant BOB_KEY = 0xB0B;
     address private constant MARKET_ADMIN = address(0x1002);
     address private constant PROPOSER = address(0x1003);
+    address private constant DISPUTER = address(0x1004);
     address private constant OPERATOR = address(0x1010);
     address private constant FEE_RECEIVER = address(0x1011);
     uint16 private constant FEE_RATE = 500;
@@ -72,7 +73,7 @@ contract NegRiskTest is OrderTest {
         assertEq(adapter.getFeeBips(marketId), 0);
         assertEq(operatorContract.oracle(), address(uma));
         assertEq(operatorContract.questionIds(requests[0]), questions[0]);
-        assertTrue(operatorContract.isAdmin(address(registry)));
+        assertEq(operatorContract.registry(), address(registry));
 
         (bytes32 mappedMarket, uint8 optionIndex, bytes32 requestId,) = registry.getOptionByQuestion(questions[1]);
         assertEq(mappedMarket, marketId);
@@ -102,49 +103,110 @@ contract NegRiskTest is OrderTest {
         assertEq(adapter.getQuestionCount(marketId), 3);
     }
 
-    function test_UmaLifecycleResolvesEveryOptionAndExactlyOneWinner() public {
-        _resolveAllNormally(1);
+    function test_FinalizationRequiresEveryReportAndDelayThenPaysExactlyOneWinner() public {
+        _proposeOptionResults(2);
+        uma.resolve(requests[0]);
+        vm.expectRevert(INegRiskOperator.ResultNotAvailable.selector);
+        operatorContract.finalizeEvent(marketId);
+        _assertUnresolved();
+
+        uma.resolve(requests[1]);
+        uma.resolve(requests[2]);
+        uint256 readyAt = vm.getBlockTimestamp() + operatorContract.DELAY_PERIOD();
+        vm.warp(readyAt - 1);
+        vm.expectRevert(INegRiskOperator.DelayPeriodNotOver.selector);
+        operatorContract.finalizeEvent(marketId);
+        _assertUnresolved();
+
+        vm.warp(readyAt);
+        operatorContract.finalizeEvent(marketId);
         _assertWinner(1);
+        vm.expectRevert(INegRiskOperator.EventAlreadyFinalized.selector);
+        operatorContract.finalizeEvent(marketId);
     }
 
-    function test_UnknownPriceIsRejectedByNegRiskOperatorThenRecoverableByEmergencyAdmin() public {
-        vm.warp(closeTime + 1);
-        _propose(core, uma, requests[0], 0.5 ether, PROPOSER);
-        vm.warp(block.timestamp + OO_LIVENESS);
-        vm.expectRevert(INegRiskOperator.InvalidPayouts.selector);
-        uma.resolve(requests[0]);
-        assertEq(ctf.payoutDenominator(adapter.getConditionId(questions[0])), 0);
+    function test_AllNoReportsLeaveEveryOptionUnresolved() public {
+        _assertInconsistentReportsCannotFinalize(0);
+    }
 
-        vm.startPrank(UMA_GOVERNANCE);
-        uma.flag(requests[0]);
-        vm.warp(block.timestamp + uma.EMERGENCY_SAFETY_PERIOD());
-        uint256[] memory payouts = new uint256[](2);
-        payouts[0] = 1;
-        uma.emergencyResolve(requests[0], payouts);
+    function test_ConflictingWinnersLeaveEveryOptionUnresolved() public {
+        _assertInconsistentReportsCannotFinalize(3);
+    }
+
+    function test_UnknownIsNotAValidNegRiskProposal() public {
+        vm.warp(closeTime);
+        UmaQuestionData memory question = uma.getQuestion(requests[0]);
+        vm.startPrank(PROPOSER);
+        usd.approve(address(core.oo), type(uint256).max);
+        vm.expectRevert(IUmaCtfAdapter.InvalidOOPrice.selector);
+        core.oo.proposePrice(address(uma), YES_OR_NO, question.requestTimestamp, question.ancillaryData, 0.5 ether);
         vm.stopPrank();
-        operatorContract.resolveQuestion(questions[0]);
-        bytes32 condition = adapter.getConditionId(questions[0]);
-        assertEq(ctf.payoutNumerators(condition, 0), 1);
-        assertEq(ctf.payoutNumerators(condition, 1), 0);
+        assertFalse(uma.ready(requests[0]));
+        _assertUnresolved();
     }
 
-    function test_OperatorFlagBlocksNormalResolutionAndEmergencyWritesBoolean() public {
-        vm.prank(UMA_GOVERNANCE);
-        operatorContract.flagQuestion(questions[0]);
+    function test_UnknownDvmResultRetriesWithoutPublishingAndReusesRefund() public {
+        usd.mint(DISPUTER, 100e6);
+        bytes32 requestId = requests[0];
+        vm.warp(closeTime);
+        _propose(core, uma, requestId, 0, PROPOSER);
         vm.warp(closeTime + 1);
-        _propose(core, uma, requests[0], 1 ether, PROPOSER);
-        vm.warp(block.timestamp + OO_LIVENESS);
-        uma.resolve(requests[0]);
-        assertTrue(operatorContract.results(questions[0]));
+        _dispute(core, uma, requestId, DISPUTER);
+        vm.warp(closeTime + 2);
+        uint256 proposalTime = _propose(core, uma, requestId, 0, PROPOSER);
+        vm.warp(closeTime + 3);
+        _dispute(core, uma, requestId, DISPUTER);
 
-        vm.expectRevert(INegRiskOperator.OnlyNotFlagged.selector);
-        operatorContract.resolveQuestion(questions[0]);
-        assertEq(ctf.payoutDenominator(adapter.getConditionId(questions[0])), 0);
+        VoteInput[] memory votes = new VoteInput[](1);
+        votes[0] = _stampedVoteInput(core, uma, requestId, proposalTime, 0.5 ether);
+        _commitReveal(core, votes);
+        uint256 previousTimestamp = uma.getQuestion(requestId).requestTimestamp;
+        assertEq(usd.balanceOf(address(uma)), OO_REWARD);
+        uma.resolve(requestId);
+
+        UmaQuestionData memory retried = uma.getQuestion(requestId);
+        assertGt(retried.requestTimestamp, previousTimestamp);
+        assertFalse(retried.resolved);
+        assertFalse(retried.refund);
+        assertEq(usd.balanceOf(address(uma)), 0);
+        assertEq(
+            core.oo.getRequest(address(uma), YES_OR_NO, retried.requestTimestamp, retried.ancillaryData).reward,
+            OO_REWARD
+        );
+        assertEq(operatorContract.reportedAt(questions[0]), 0);
+
+        _propose(core, uma, requestId, 1 ether, PROPOSER);
+        vm.warp(vm.getBlockTimestamp() + OO_LIVENESS);
+        uma.resolve(requestId);
+        assertTrue(operatorContract.results(questions[0]));
+        _assertUnresolved();
+    }
+
+    function test_EmergencySchedulesASpecificWinnerAfterCloseAndWaits() public {
+        vm.expectRevert(INegRiskOperator.Unauthorized.selector);
+        operatorContract.scheduleEmergencyResolution(marketId, 2);
         vm.prank(UMA_GOVERNANCE);
-        operatorContract.emergencyResolveQuestion(questions[0], true);
-        bytes32 condition = adapter.getConditionId(questions[0]);
-        assertEq(ctf.payoutNumerators(condition, 0), 1);
-        assertEq(ctf.payoutNumerators(condition, 1), 0);
+        vm.expectRevert(INegRiskOperator.MarketOpen.selector);
+        operatorContract.scheduleEmergencyResolution(marketId, 2);
+
+        _proposeOptionResults(1);
+        for (uint256 i; i < requests.length; ++i) {
+            uma.resolve(requests[i]);
+        }
+        vm.prank(UMA_GOVERNANCE);
+        operatorContract.scheduleEmergencyResolution(marketId, 2);
+
+        uint256 readyAt = vm.getBlockTimestamp() + operatorContract.EMERGENCY_SAFETY_PERIOD();
+        vm.warp(readyAt - 1);
+        vm.expectRevert(INegRiskOperator.EmergencyScheduled.selector);
+        operatorContract.finalizeEvent(marketId);
+        vm.expectRevert(INegRiskOperator.DelayPeriodNotOver.selector);
+        operatorContract.finalizeEmergencyResolution(marketId);
+        _assertUnresolved();
+
+        vm.warp(readyAt);
+        operatorContract.finalizeEmergencyResolution(marketId);
+        _assertWinner(2);
     }
 
     function test_ConversionRejectsInvalidMasksAndInsufficientNoAtomically() public {
@@ -298,32 +360,37 @@ contract NegRiskTest is OrderTest {
         vm.stopPrank();
     }
 
-    function _resolveAllNormally(uint8 winner) private {
-        vm.warp(closeTime + 1);
+    function _proposeOptionResults(uint256 yesMask) private {
+        vm.warp(closeTime);
         for (uint256 i; i < requests.length; ++i) {
-            _propose(core, uma, requests[i], i == winner ? int256(1 ether) : int256(0), PROPOSER);
+            int256 price = (yesMask & (1 << i)) != 0 ? int256(1 ether) : int256(0);
+            _propose(core, uma, requests[i], price, PROPOSER);
         }
-        vm.warp(block.timestamp + OO_LIVENESS);
+        vm.warp(uint256(closeTime) + OO_LIVENESS);
+    }
+
+    function _assertInconsistentReportsCannotFinalize(uint256 yesMask) private {
+        _proposeOptionResults(yesMask);
         for (uint256 i; i < requests.length; ++i) {
             uma.resolve(requests[i]);
-            operatorContract.resolveQuestion(questions[i]);
         }
+        vm.warp(vm.getBlockTimestamp() + operatorContract.DELAY_PERIOD());
+        vm.expectRevert(INegRiskOperator.InvalidWinnerCount.selector);
+        operatorContract.finalizeEvent(marketId);
+        _assertUnresolved();
     }
 
     function _resolveAllEmergency(uint8 winner) private {
-        vm.startPrank(UMA_GOVERNANCE);
-        for (uint256 i; i < requests.length; ++i) {
-            uma.flag(requests[i]);
-        }
-        vm.warp(block.timestamp + uma.EMERGENCY_SAFETY_PERIOD());
-        for (uint256 i; i < requests.length; ++i) {
-            uint256[] memory payouts = new uint256[](2);
-            payouts[i == winner ? 0 : 1] = 1;
-            uma.emergencyResolve(requests[i], payouts);
-        }
-        vm.stopPrank();
-        for (uint256 i; i < requests.length; ++i) {
-            operatorContract.resolveQuestion(questions[i]);
+        vm.warp(closeTime);
+        vm.prank(UMA_GOVERNANCE);
+        operatorContract.scheduleEmergencyResolution(marketId, winner);
+        vm.warp(uint256(closeTime) + operatorContract.EMERGENCY_SAFETY_PERIOD());
+        operatorContract.finalizeEmergencyResolution(marketId);
+    }
+
+    function _assertUnresolved() private view {
+        for (uint256 i; i < questions.length; ++i) {
+            assertEq(ctf.payoutDenominator(adapter.getConditionId(questions[i])), 0);
         }
     }
 

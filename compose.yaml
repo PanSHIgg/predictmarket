@@ -1,3 +1,6 @@
+# Committed portable dev services. Machine-specific deviations belong in a
+# gitignored compose.local.yaml copy of this file; the Makefile picks it up
+# automatically when present (or use: docker compose -f compose.local.yaml ...).
 name: predictmarket-dev
 services:
   postgres:
@@ -15,5 +18,10 @@ services:
       interval: 2s
       timeout: 3s
       retries: 15
+  anvil:
+    image: ghcr.io/foundry-rs/foundry:v1.9.0
+    entrypoint: ["anvil", "--host", "0.0.0.0", "--port", "8545", "--chain-id", "31337"]
+    ports:
+      - "127.0.0.1:${PREDICTMARKET_ANVIL_PORT:-8545}:8545"
 volumes:
   postgres-data:

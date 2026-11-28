@@ -11,7 +11,7 @@ library UmaAncillaryData {
     error InvalidAncillaryInput();
     error AncillaryDataTooLong();
 
-    // UmaCtfAdapter accepts at most 8139 bytes after appending `,initializer:<40 hex>` (53 bytes).
+    // OO V2 accepts at most 8139 bytes after the requester appends `,initializer:<40 hex>` (53 bytes).
     uint256 internal constant MAX_ADAPTER_ANCILLARY_DATA = 8139;
     uint256 internal constant INITIALIZER_SUFFIX_LENGTH = 53;
     uint256 internal constant MAX_REGISTRY_ANCILLARY_DATA = MAX_ADAPTER_ANCILLARY_DATA - INITIALIZER_SUFFIX_LENGTH;
@@ -36,9 +36,9 @@ library UmaAncillaryData {
                 Strings.toHexString(uint256(rulesHash), 32),
                 ". Resolution source: ",
                 resolutionSource,
-                ". Result evaluation time: after Unix timestamp ",
+                ". Result evaluation time: at or after Unix timestamp ",
                 Strings.toString(uint256(closeTime)),
-                " UTC. A proposal made before that time is premature and should be disputed. ",
+                " UTC. Proposals before that time are not accepted. ",
                 "res_data: p1: 0, p2: 1, p3: 0.5. Where p1 corresponds to No, p2 to Yes, p3 to unknown/50-50"
             )
         );
@@ -71,10 +71,11 @@ library UmaAncillaryData {
                 Strings.toHexString(uint256(optionRulesHash), 32),
                 ". Resolution source: ",
                 resolutionSource,
-                ". Result evaluation time: after Unix timestamp ",
+                ". Result evaluation time: at or after Unix timestamp ",
                 Strings.toString(uint256(closeTime)),
-                " UTC. A proposal made before that time is premature and should be disputed. ",
-                "res_data: p1: 0, p2: 1, p3: 0.5. Where p1 corresponds to No, p2 to Yes, p3 to unknown/50-50"
+                " UTC. Proposals before that time are not accepted. ",
+                "res_data: p1: 0, p2: 1, p3: 0.5. Where p1 corresponds to No, p2 to Yes, ",
+                "and p3 means unknown and requires a new request without paying out"
             )
         );
         _validateLength(data);

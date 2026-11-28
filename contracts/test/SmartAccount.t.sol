@@ -329,8 +329,9 @@ contract SmartAccountTest is OrderTest {
         vm.warp(block.timestamp + OO_LIVENESS);
         for (uint256 i; i < negRiskRequests.length; ++i) {
             negRiskUma.resolve(negRiskRequests[i]);
-            negRiskOperator.resolveQuestion(negRiskQuestions[i]);
         }
+        vm.warp(vm.getBlockTimestamp() + negRiskOperator.DELAY_PERIOD());
+        negRiskOperator.finalizeEvent(negRiskMarket);
     }
 
     function _eventOptions() private pure returns (FixedEventRegistry.OptionInput[] memory options) {

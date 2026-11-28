@@ -99,6 +99,27 @@ struct UmaOORequest {
 }
 
 interface IOptimisticOracleV2 {
+    function requestPrice(
+        bytes32 identifier,
+        uint256 timestamp,
+        bytes memory ancillaryData,
+        IERC20 currency,
+        uint256 reward
+    ) external returns (uint256);
+    function setEventBased(bytes32 identifier, uint256 timestamp, bytes memory ancillaryData) external;
+    function setCallbacks(
+        bytes32 identifier,
+        uint256 timestamp,
+        bytes memory ancillaryData,
+        bool onPriceProposed,
+        bool onPriceDisputed,
+        bool onPriceSettled
+    ) external;
+    function setBond(bytes32 identifier, uint256 timestamp, bytes memory ancillaryData, uint256 bond)
+        external
+        returns (uint256);
+    function setCustomLiveness(bytes32 identifier, uint256 timestamp, bytes memory ancillaryData, uint256 liveness)
+        external;
     function proposePrice(
         address requester,
         bytes32 identifier,

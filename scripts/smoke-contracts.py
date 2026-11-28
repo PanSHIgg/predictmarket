@@ -401,10 +401,10 @@ class Chain:
                 transaction_hash = match.group(0)
         else:
             try:
-                transaction_hash = self.rpc(
-                    "eth_sendTransaction",
-                    {"from": sender, "to": target, "data": data, "gas": hex(5_000_000)},
-                )
+                transaction = {"from": sender, "to": target, "data": data}
+                estimate = int(self.rpc("eth_estimateGas", transaction), 16)
+                transaction["gas"] = hex(estimate + estimate // 5)
+                transaction_hash = self.rpc("eth_sendTransaction", transaction)
             except RuntimeError as exc:
                 raise AssertionError(f"{signature} failed to send from {sender}: {exc}") from exc
         receipt = self.receipt(transaction_hash)
@@ -731,14 +731,16 @@ def resolve_neg_risk_normally(chain, ctx):
     chain.increase_time(liveness + 1)
 
     delay = chain.amount(operator_contract, "DELAY_PERIOD()(uint256)")
-    for index, (request_id, question_id) in enumerate(zip(ctx["requests"], ctx["questions"])):
+    for request_id, question_id in zip(ctx["requests"], ctx["questions"]):
         chain.send(relayer, uma, "resolve(bytes32)", request_id)
         if chain.amount(operator_contract, "reportedAt(bytes32)(uint256)", question_id) == 0:
             raise AssertionError("NegRisk operator did not record adapter report")
-        if delay:
-            chain.increase_time(delay)
-        chain.send(relayer, operator_contract, "resolveQuestion(bytes32)", question_id)
-    print("NegRisk UMA resolution: adapter report followed by operator resolveQuestion for all options passed.", flush=True)
+    for condition in ctx["negRiskConditions"]:
+        if chain.amount(ctx["ctf"], "payoutDenominator(bytes32)(uint256)", condition) != 0:
+            raise AssertionError("Staging a NegRisk report made a position redeemable")
+    chain.increase_time(delay)
+    chain.send(relayer, operator_contract, "finalizeEvent(bytes32)", ctx["negRiskMarket"])
+    print("NegRisk UMA resolution: staged all option reports and finalized one winner atomically.", flush=True)
 
 
 # --- Main exercise -------------------------------------------------------------
@@ -898,6 +900,9 @@ def exercise(chain, work):
         "fixedRegistry": fixed_registry,
         "negRiskUma": neg_uma,
         "negRiskOperator": operator_contract,
+        "negRiskMarket": market,
+        "negRiskConditions": conditions,
+        "ctf": ctf,
         "oo": oo,
         "voting": voting,
         "proposer": proposer,
@@ -934,7 +939,7 @@ def exercise(chain, work):
     expect_equal(chain.amount(wcol, "balanceOf(address)(uint256)", ctf), 4_000_000, "CTF wCOL residue")
     expect_equal(cash(wallet) + cash(bob) + cash(fee_receiver), 40_000_000, "user collateral conservation")
     print(
-        "Anvil smoke passed: UMA dispute voting, sponsored redemption, NegRisk conversion and two-stage resolution; "
+        "Anvil smoke passed: UMA dispute voting, sponsored redemption, NegRisk conversion and atomic finalization; "
         "40 MockUSD user funds conserved.",
         flush=True,
     )

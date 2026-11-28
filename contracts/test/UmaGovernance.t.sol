@@ -3,6 +3,7 @@ pragma solidity 0.8.34;
 
 import {MockUSD} from "../src/MockUSD.sol";
 import {IConditionalTokens} from "../src/ctf/IConditionalTokens.sol";
+import {INegRiskOperator} from "../src/interfaces/INegRiskOperator.sol";
 import {UmaGovernance} from "../src/uma/UmaGovernance.sol";
 import {UmaIntegration} from "./helpers/UmaIntegration.sol";
 
@@ -36,16 +37,18 @@ contract UmaGovernanceTest is UmaIntegration {
         assertEq(core.votingToken.balanceOf(address(this)), 0);
     }
 
-    function test_OperatorAndAdapterAdminSetsMatchGovernanceTopology() public {
+    function test_OnlyGovernanceCanScheduleEmergencyAndRegistryWiringIsFinal() public {
         assertFalse(binary.adapter.isAdmin(address(this)));
         assertTrue(binary.adapter.isAdmin(UMA_GOVERNANCE));
         assertFalse(negRisk.umaAdapter.isAdmin(address(this)));
-        assertTrue(negRisk.umaAdapter.isAdmin(UMA_GOVERNANCE));
-
-        assertFalse(negRisk.operator_.isAdmin(address(this)));
-        assertTrue(negRisk.operator_.isAdmin(UMA_GOVERNANCE));
-        assertTrue(negRisk.operator_.isAdmin(address(negRisk.registry)));
+        assertFalse(negRisk.umaAdapter.isAdmin(UMA_GOVERNANCE));
+        assertEq(negRisk.operator_.emergencyAdmin(), UMA_GOVERNANCE);
+        assertEq(negRisk.operator_.registry(), address(negRisk.registry));
         assertFalse(negRisk.adapter.isAdmin(address(this)));
+        vm.expectRevert(INegRiskOperator.InvalidConfiguration.selector);
+        negRisk.operator_.setOracle(address(negRisk.umaAdapter));
+        vm.expectRevert(INegRiskOperator.InvalidConfiguration.selector);
+        negRisk.operator_.setRegistry(address(negRisk.registry));
     }
 
     function test_VotingParametersAndStakeDistributionMatchStrictQuorumDesign() public {

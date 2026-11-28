@@ -21,8 +21,8 @@ CONTRACTS = (
     "MockUSD",
     "BinaryMarketRegistry",
     "FixedEventRegistry",
-    "UmaCtfAdapter",
-    "NegRiskOperator",
+    "MarketUmaCtfAdapter",
+    "NegRiskEventOperator",
     "DemoExchange",
     "SmartAccountFactory",
     "SmartAccount",
@@ -44,7 +44,7 @@ SINGLETON_DEPLOYMENTS = (
     "FixedSlashSlashingLibrary",
     "VotingV2",
     "OptimisticOracleV2",
-    "NegRiskOperator",
+    "NegRiskEventOperator",
     "BinaryMarketRegistry",
     "FixedEventRegistry",
     "SmartAccountFactory",
@@ -146,7 +146,7 @@ def local_manifest(broadcast, rpc_url, deployer, uma_admin):
 
     for name in SINGLETON_DEPLOYMENTS:
         created(name)
-    for name in ("DemoExchange", "UmaCtfAdapter"):
+    for name in ("DemoExchange", "MarketUmaCtfAdapter"):
         if len(deployments.get(name, [])) != 2:
             raise ValueError(f"Expected exactly two {name} deployments")
 
@@ -161,7 +161,7 @@ def local_manifest(broadcast, rpc_url, deployer, uma_admin):
     identifier_whitelist = created("IdentifierWhitelist")
     collateral_whitelist = created("AddressWhitelist")
     neg_risk_adapter = created("NegRiskAdapter")
-    neg_risk_operator = created("NegRiskOperator")
+    neg_risk_operator = created("NegRiskEventOperator")
     binary_registry = created("BinaryMarketRegistry")
     fixed_registry = created("FixedEventRegistry")
     factory = created("SmartAccountFactory")
@@ -193,19 +193,20 @@ def local_manifest(broadcast, rpc_url, deployer, uma_admin):
     require(binary_exchange and neg_risk_exchange, "Could not classify both exchange profiles on-chain")
 
     binary_uma = neg_risk_uma = None
-    for adapter in deployments["UmaCtfAdapter"]:
+    for adapter in deployments["MarketUmaCtfAdapter"]:
         target = chain_address(rpc_url, adapter, "ctf()(address)")
         oracle = chain_address(rpc_url, adapter, "optimisticOracle()(address)")
-        require(same_address(oracle, oo), "UmaCtfAdapter references an unexpected OptimisticOracleV2")
+        negative_risk = chain_bool(rpc_url, adapter, "negativeRisk()(bool)")
+        require(same_address(oracle, oo), "MarketUmaCtfAdapter references an unexpected OptimisticOracleV2")
         if same_address(target, ctf):
-            require(binary_uma is None, "More than one UmaCtfAdapter targets the CTF directly")
+            require(binary_uma is None and not negative_risk, "Unexpected binary UMA adapter profile")
             binary_uma = adapter
         elif same_address(target, neg_risk_operator):
-            require(neg_risk_uma is None, "More than one UmaCtfAdapter targets NegRiskOperator")
+            require(neg_risk_uma is None and negative_risk, "Unexpected NegRisk UMA adapter profile")
             neg_risk_uma = adapter
         else:
-            raise ValueError(f"UmaCtfAdapter {adapter} targets unexpected CTF/operator {target}")
-    require(binary_uma and neg_risk_uma, "Could not classify both UmaCtfAdapter profiles on-chain")
+            raise ValueError(f"MarketUmaCtfAdapter {adapter} targets unexpected CTF/operator {target}")
+    require(binary_uma and neg_risk_uma, "Could not classify both market UMA profiles on-chain")
 
     require(same_address(chain_address(rpc_url, binary_registry, "umaCtfAdapter()(address)"), binary_uma),
             "Binary registry does not reference the binary UmaCtfAdapter")
@@ -237,6 +238,8 @@ def local_manifest(broadcast, rpc_url, deployer, uma_admin):
             "NegRisk operator adapter mismatch")
     require(same_address(chain_address(rpc_url, neg_risk_operator, "oracle()(address)"), neg_risk_uma),
             "NegRisk operator oracle mismatch")
+    require(same_address(chain_address(rpc_url, neg_risk_operator, "registry()(address)"), fixed_registry),
+            "NegRisk operator registry mismatch")
     require(same_address(chain_address(rpc_url, factory, "binaryExchange()(address)"), binary_exchange),
             "Smart-account factory binary exchange mismatch")
     require(same_address(chain_address(rpc_url, factory, "negRiskExchange()(address)"), neg_risk_exchange),
@@ -273,17 +276,12 @@ def local_manifest(broadcast, rpc_url, deployer, uma_admin):
     require(chain_uint(rpc_url, voting, "gat()(uint128)") == 150 * 10**18, "VotingV2 GAT mismatch")
     require(chain_uint(rpc_url, voting, "spat()(uint64)") == 5 * 10**17, "VotingV2 SPAT mismatch")
 
-    for label, adapter in (("binary", binary_uma), ("NegRisk", neg_risk_uma)):
-        require(chain_bool(rpc_url, adapter, "isAdmin(address)(bool)", uma_admin),
-                f"{label} UmaCtfAdapter missing umaAdmin admin")
-        require(not chain_bool(rpc_url, adapter, "isAdmin(address)(bool)", deployer),
-                f"Deployer retained {label} UmaCtfAdapter admin")
-    require(chain_bool(rpc_url, neg_risk_operator, "isAdmin(address)(bool)", uma_admin),
-            "NegRisk operator missing umaAdmin admin")
-    require(chain_bool(rpc_url, neg_risk_operator, "isAdmin(address)(bool)", fixed_registry),
-            "NegRisk operator missing FixedEventRegistry admin")
-    require(not chain_bool(rpc_url, neg_risk_operator, "isAdmin(address)(bool)", deployer),
-            "Deployer retained NegRisk operator admin")
+    require(same_address(chain_address(rpc_url, binary_uma, "emergencyAdmin()(address)"), uma_admin),
+            "Binary UMA adapter emergency admin mismatch")
+    require(same_address(chain_address(rpc_url, neg_risk_uma, "emergencyAdmin()(address)"), ZERO_ADDRESS),
+            "NegRisk UMA adapter has per-option emergency authority")
+    require(same_address(chain_address(rpc_url, neg_risk_operator, "emergencyAdmin()(address)"), uma_admin),
+            "NegRisk operator emergency admin mismatch")
     require(not chain_bool(rpc_url, neg_risk_adapter, "isAdmin(address)(bool)", deployer),
             "Deployer retained NegRisk adapter admin")
 
@@ -302,6 +300,8 @@ def local_manifest(broadcast, rpc_url, deployer, uma_admin):
             "Could not derive VotingV2 phase length")
     phase_length = (next_round_end - round_end) // 2
     neg_risk_delay = chain_uint(rpc_url, neg_risk_operator, "DELAY_PERIOD()(uint256)")
+    neg_risk_emergency_delay = chain_uint(rpc_url, neg_risk_operator, "EMERGENCY_SAFETY_PERIOD()(uint256)")
+    require(neg_risk_delay > 0 and neg_risk_emergency_delay >= 2 * 86_400, "Unsafe NegRisk finalization delays")
 
     return {
         "chainId": 31337,
@@ -323,6 +323,7 @@ def local_manifest(broadcast, rpc_url, deployer, uma_admin):
                 "livenessSeconds": liveness,
                 "votingPhaseSeconds": phase_length,
                 "negRiskDelaySeconds": neg_risk_delay,
+                "negRiskEmergencyDelaySeconds": neg_risk_emergency_delay,
             },
         },
         "profiles": {

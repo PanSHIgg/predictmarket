@@ -142,7 +142,7 @@ contract DemoExchange is IDemoExchange, EIP712, ERC1155Holder, ReentrancyGuard {
         (conditionId, yesTokenId, noTokenId) = marketRegistry.getMarketIds(questionId);
         if (isMarketRegistered(conditionId)) revert MarketAlreadyRegistered();
         uint64 closeTime = marketRegistry.getMarketCloseTime(questionId);
-        if (closeTime <= block.timestamp) revert MarketClosed();
+        if (closeTime <= block.timestamp || ctf.payoutDenominator(conditionId) != 0) revert MarketClosed();
         if (yesTokenId == noTokenId || ctf.getOutcomeSlotCount(conditionId) != 2) revert InvalidConfiguration();
 
         markets[conditionId] = Market(yesTokenId, noTokenId, closeTime, feeRateBps, feeReceiver);
@@ -180,7 +180,7 @@ contract DemoExchange is IDemoExchange, EIP712, ERC1155Holder, ReentrancyGuard {
         if (fills.length == 0 || fills.length > MAX_FILLS) revert InvalidBatchSize();
         Market memory market = markets[conditionId];
         if (market.closeTime == 0) revert UnknownMarket();
-        if (block.timestamp >= market.closeTime) revert MarketClosed();
+        if (block.timestamp >= market.closeTime || ctf.payoutDenominator(conditionId) != 0) revert MarketClosed();
         if (market.feeRateBps > taker.maxFeeRateBps) revert FeeExceedsLimit();
 
         VerifiedOrder memory verifiedTaker = _verifyOrder(market, taker, takerSignature);

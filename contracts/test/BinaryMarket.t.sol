@@ -4,7 +4,7 @@ pragma solidity 0.8.34;
 import {BinaryMarketRegistry} from "../src/BinaryMarketRegistry.sol";
 import {MockUSD} from "../src/MockUSD.sol";
 import {IConditionalTokens} from "../src/ctf/IConditionalTokens.sol";
-import {IUmaCtfAdapter} from "../src/interfaces/IUmaCtfAdapter.sol";
+import {IUmaCtfAdapter, UmaQuestionData} from "../src/interfaces/IUmaCtfAdapter.sol";
 import {UmaIntegration} from "./helpers/UmaIntegration.sol";
 
 contract BinaryMarketTest is UmaIntegration {
@@ -85,7 +85,7 @@ contract BinaryMarketTest is UmaIntegration {
     }
 
     function test_TwoDisputesResetOnceThenResolveThroughDvm() public {
-        vm.warp(block.timestamp + 10);
+        vm.warp(closeTime);
         uint256 firstProposalTime = _propose(core, uma, questionId, 1 ether, PROPOSER);
         vm.warp(block.timestamp + 5);
         _dispute(core, uma, questionId, DISPUTER);
@@ -112,18 +112,57 @@ contract BinaryMarketTest is UmaIntegration {
     }
 
     function test_EmergencyResolveWaitsForSafetyPeriod() public {
+        uint256 readyAt = uint256(closeTime) + uma.EMERGENCY_SAFETY_PERIOD();
         vm.startPrank(UMA_GOVERNANCE);
         uma.flag(questionId);
         uint256[] memory payouts = new uint256[](2);
         payouts[0] = 1;
+        vm.warp(readyAt - 1);
         vm.expectRevert(IUmaCtfAdapter.SafetyPeriodNotPassed.selector);
         uma.emergencyResolve(questionId, payouts);
 
-        vm.warp(block.timestamp + uma.EMERGENCY_SAFETY_PERIOD());
+        vm.warp(readyAt);
         uma.emergencyResolve(questionId, payouts);
         vm.stopPrank();
         assertEq(ctf.payoutNumerators(conditionId, 0), 1);
         assertEq(ctf.payoutNumerators(conditionId, 1), 0);
+    }
+
+    function test_ProposalRequiresCloseAndSupportedPriceWithoutConsumingRequest() public {
+        UmaQuestionData memory question = uma.getQuestion(questionId);
+        uint256 proposerBalance = collateral.balanceOf(PROPOSER);
+        vm.startPrank(PROPOSER);
+        collateral.approve(address(core.oo), type(uint256).max);
+        vm.warp(closeTime - 1);
+        vm.expectRevert(IUmaCtfAdapter.MarketOpen.selector);
+        core.oo.proposePrice(address(uma), YES_OR_NO, question.requestTimestamp, question.ancillaryData, 1 ether);
+
+        vm.warp(closeTime);
+        vm.expectRevert(IUmaCtfAdapter.InvalidOOPrice.selector);
+        core.oo.proposePrice(address(uma), YES_OR_NO, question.requestTimestamp, question.ancillaryData, 2 ether);
+        vm.stopPrank();
+        assertEq(collateral.balanceOf(PROPOSER), proposerBalance);
+        assertFalse(uma.ready(questionId));
+        assertEq(ctf.payoutDenominator(conditionId), 0);
+
+        _propose(core, uma, questionId, 1 ether, PROPOSER);
+        vm.warp(uint256(closeTime) + OO_LIVENESS);
+        uma.resolve(questionId);
+        assertEq(ctf.payoutNumerators(conditionId, 0), 1);
+    }
+
+    function test_CreateMarketReusesAnUnresolvedPreparedCondition() public {
+        bytes32 key = keccak256("already-prepared-market");
+        uint256 snapshot = vm.snapshotState();
+        (bytes32 expectedQuestion, bytes32 expectedCondition) = _createAdditionalMarket(key);
+        assertTrue(vm.revertToStateAndDelete(snapshot));
+
+        ctf.prepareCondition(address(uma), expectedQuestion, 2);
+        (bytes32 question, bytes32 condition) = _createAdditionalMarket(key);
+        assertEq(question, expectedQuestion);
+        assertEq(condition, expectedCondition);
+        assertEq(uma.closeTimes(question), closeTime);
+        assertEq(ctf.payoutDenominator(condition), 0);
     }
 
     function test_CreateMarketUsesAdapterOracleAndRejectsDuplicates() public {
@@ -170,10 +209,15 @@ contract BinaryMarketTest is UmaIntegration {
     }
 
     function _resolveWithPrice(int256 price) private {
-        vm.warp(block.timestamp + 10);
+        vm.warp(closeTime);
         _propose(core, uma, questionId, price, PROPOSER);
         vm.warp(block.timestamp + OO_LIVENESS);
         uma.resolve(questionId);
+    }
+
+    function _createAdditionalMarket(bytes32 key) private returns (bytes32, bytes32) {
+        vm.prank(MARKET_ADMIN);
+        return registry.createMarket(key, "Additional market?", "https://example.com/source", RULES_HASH, closeTime);
     }
 
     function _split(bytes32 condition, uint256 amount) private {

@@ -6,6 +6,7 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {BinaryMarketRegistry} from "../../src/BinaryMarketRegistry.sol";
 import {FixedEventRegistry} from "../../src/FixedEventRegistry.sol";
 import {MockUSD} from "../../src/MockUSD.sol";
+import {NegRiskEventOperator} from "../../src/NegRiskEventOperator.sol";
 import {IConditionalTokens} from "../../src/ctf/IConditionalTokens.sol";
 import {INegRiskAdapter} from "../../src/interfaces/INegRiskAdapter.sol";
 import {INegRiskOperator} from "../../src/interfaces/INegRiskOperator.sol";
@@ -22,6 +23,7 @@ import {
     UmaFixedPointUnsigned
 } from "../../src/interfaces/IUmaProtocol.sol";
 import {UmaGovernance} from "../../src/uma/UmaGovernance.sol";
+import {MarketUmaCtfAdapter} from "../../src/uma/MarketUmaCtfAdapter.sol";
 
 abstract contract UmaIntegration is Test {
     uint64 internal constant PHASE_LENGTH = 60;
@@ -29,6 +31,7 @@ abstract contract UmaIntegration is Test {
     uint256 internal constant OO_REWARD = 1e6;
     uint256 internal constant OO_PROPOSAL_BOND = 5e6;
     uint256 internal constant OO_FINAL_FEE = 500_000;
+    uint256 internal constant NEG_RISK_DELAY = 60;
     bytes32 internal constant YES_OR_NO = bytes32("YES_OR_NO_QUERY");
     address internal constant SECOND_VOTER = address(0x2002);
     address internal constant THIRD_VOTER = address(0x2003);
@@ -140,13 +143,9 @@ abstract contract UmaIntegration is Test {
         internal
         returns (BinaryStack memory stack)
     {
-        stack.adapter = IUmaCtfAdapter(
-            deployCode("UmaCtfAdapter.sol:UmaCtfAdapter", abi.encode(address(ctf), address(core.finder)))
-        );
+        stack.adapter = new MarketUmaCtfAdapter(address(ctf), core.finder, UMA_GOVERNANCE, false);
         stack.registry =
             new BinaryMarketRegistry(ctf, address(usd), stack.adapter, admin, OO_REWARD, OO_PROPOSAL_BOND, OO_LIVENESS);
-        stack.adapter.addAdmin(UMA_GOVERNANCE);
-        stack.adapter.renounceAdmin();
     }
 
     function _deployNegRiskStack(UmaCore memory core, IConditionalTokens ctf, MockUSD usd, address vault, address admin)
@@ -155,20 +154,13 @@ abstract contract UmaIntegration is Test {
     {
         stack.adapter = INegRiskAdapter(deployCode("NegRiskAdapter.sol:NegRiskAdapter", abi.encode(ctf, usd, vault)));
         stack.adapter.renounceAdmin();
-        stack.operator_ =
-            INegRiskOperator(deployCode("NegRiskOperator.sol:NegRiskOperator", abi.encode(address(stack.adapter))));
-        stack.umaAdapter = IUmaCtfAdapter(
-            deployCode("UmaCtfAdapter.sol:UmaCtfAdapter", abi.encode(address(stack.operator_), address(core.finder)))
-        );
+        stack.operator_ = new NegRiskEventOperator(stack.adapter, UMA_GOVERNANCE, NEG_RISK_DELAY);
+        stack.umaAdapter = new MarketUmaCtfAdapter(address(stack.operator_), core.finder, address(0), true);
         stack.operator_.setOracle(address(stack.umaAdapter));
         stack.registry = new FixedEventRegistry(
             stack.adapter, stack.operator_, stack.umaAdapter, admin, OO_REWARD, OO_PROPOSAL_BOND, OO_LIVENESS
         );
-        stack.operator_.addAdmin(address(stack.registry));
-        stack.operator_.addAdmin(UMA_GOVERNANCE);
-        stack.operator_.renounceAdmin();
-        stack.umaAdapter.addAdmin(UMA_GOVERNANCE);
-        stack.umaAdapter.renounceAdmin();
+        stack.operator_.setRegistry(address(stack.registry));
     }
 
     function _propose(UmaCore memory core, IUmaCtfAdapter adapter, bytes32 questionId, int256 price, address proposer)

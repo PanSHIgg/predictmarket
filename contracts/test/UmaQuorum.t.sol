@@ -75,9 +75,8 @@ contract UmaQuorumTest is UmaIntegration {
     }
 
     function _disputedVote() private returns (VoteInput[] memory inputs) {
-        // UmaCtfAdapter resets after the first dispute. Only the second dispute leaves the current OO request in the
-        // disputed state whose DVM outcome can resolve the question, so reproduce that production lifecycle here.
-        vm.warp(block.timestamp + 10);
+        // Follow the first-dispute retry and then exercise quorum on the current request.
+        vm.warp(registry.getMarketCloseTime(questionId));
         _propose(core, uma, questionId, 0, PROPOSER);
         vm.warp(block.timestamp + 5);
         _dispute(core, uma, questionId, DISPUTER);

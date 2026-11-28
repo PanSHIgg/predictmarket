@@ -10,8 +10,8 @@ import {INegRiskOperator} from "./interfaces/INegRiskOperator.sol";
 import {IUmaCtfAdapter} from "./interfaces/IUmaCtfAdapter.sol";
 import {UmaAncillaryData} from "./uma/UmaAncillaryData.sol";
 
-/// @notice Fixed-option NegRisk event registry. Every option is an independent UMA question whose ancillary
-/// data instructs voters to select exactly one winner; the operator then writes each boolean result into NegRisk.
+/// @notice Fixed-option NegRisk event registry. The operator stages the independent UMA answers, then atomically
+/// reports every option's payout only after choosing a single winner for the event.
 contract FixedEventRegistry is IMarketRegistry {
     using SafeERC20 for IERC20;
 
@@ -96,8 +96,8 @@ contract FixedEventRegistry is IMarketRegistry {
         if (
             address(adapter_).code.length == 0 || address(operator_).code.length == 0
                 || address(umaCtfAdapter_).code.length == 0 || marketAdmin_ == address(0)
-                || operator_.nrAdapter() != address(adapter_) || operator_.oracle() != address(umaCtfAdapter_)
-                || umaCtfAdapter_.ctf() != address(operator_) || liveness_ == 0
+                || operator_.nrAdapter() != adapter_ || operator_.oracle() != address(umaCtfAdapter_)
+                || umaCtfAdapter_.ctf() != address(operator_) || !umaCtfAdapter_.negativeRisk() || liveness_ == 0
         ) revert InvalidConfiguration();
         negRiskAdapter = adapter_;
         ctf = adapter_.ctf();
@@ -113,8 +113,7 @@ contract FixedEventRegistry is IMarketRegistry {
     /// @notice Atomically prepares the NegRisk market, initializes every UMA option question, and freezes the set.
     /// @dev The admin must first approve this registry for `reward * options.length` collateral. One exact temporary
     /// adapter allowance covers all initialization rewards in this transaction and is reset before return. A revert in
-    /// any option rolls back the whole market preparation, preserving the frozen-option invariant. `closeTime` is
-    /// encoded for UMA voters and enforced for trading by the exchange; the OO does not itself reject early proposals.
+    /// any option rolls back the whole market preparation. Both trading and UMA proposal timing enforce `closeTime`.
     function createEvent(bytes32 eventKey, bytes32 rulesHash, uint64 closeTime, OptionInput[] calldata options)
         external
         returns (bytes32 marketId)
@@ -132,7 +131,8 @@ contract FixedEventRegistry is IMarketRegistry {
         }
         bytes32 optionsHash = keccak256(abi.encode(optionRulesHashes));
 
-        marketId = negRiskOperator.prepareMarket(0, abi.encode(eventKey, rulesHash, optionsHash, closeTime));
+        marketId =
+            negRiskOperator.prepareMarket(closeTime, count, abi.encode(eventKey, rulesHash, optionsHash, closeTime));
         if (marketId == bytes32(0)) revert InvalidConfiguration();
         marketForEventKey[eventKey] = marketId;
         _events[marketId] = EventData(eventKey, rulesHash, optionsHash, closeTime, count);
@@ -254,7 +254,8 @@ contract FixedEventRegistry is IMarketRegistry {
             option.rulesHash,
             context.closeTime
         );
-        requestId = umaCtfAdapter.initialize(ancillaryData, collateral, reward, proposalBond, liveness);
+        requestId =
+            umaCtfAdapter.initialize(ancillaryData, collateral, reward, proposalBond, liveness, context.closeTime);
         questionId = negRiskOperator.prepareQuestion(
             context.marketId,
             abi.encode(context.eventKey, context.rulesHash, option.rulesHash, optionIndex, requestId),

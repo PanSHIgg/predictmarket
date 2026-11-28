@@ -9,7 +9,7 @@ import {INegRiskAdapter} from "./interfaces/INegRiskAdapter.sol";
 import {IUmaCtfAdapter} from "./interfaces/IUmaCtfAdapter.sol";
 import {UmaAncillaryData} from "./uma/UmaAncillaryData.sol";
 
-/// @notice Binary-market registry. Resolution is owned by UMA's Optimistic Oracle through the UmaCtfAdapter;
+/// @notice Binary-market registry. Resolution is owned by UMA's Optimistic Oracle through MarketUmaCtfAdapter;
 /// this contract only anchors market metadata and derives the CTF identifiers used by the exchange.
 contract BinaryMarketRegistry is IMarketRegistry {
     using SafeERC20 for IERC20;
@@ -60,7 +60,8 @@ contract BinaryMarketRegistry is IMarketRegistry {
     ) {
         if (
             address(ctf_).code.length == 0 || collateral_.code.length == 0 || address(umaCtfAdapter_).code.length == 0
-                || marketAdmin_ == address(0) || umaCtfAdapter_.ctf() != address(ctf_) || liveness_ == 0
+                || marketAdmin_ == address(0) || umaCtfAdapter_.ctf() != address(ctf_) || umaCtfAdapter_.negativeRisk()
+                || liveness_ == 0
         ) revert InvalidConfiguration();
         ctf = ctf_;
         collateral = collateral_;
@@ -75,8 +76,7 @@ contract BinaryMarketRegistry is IMarketRegistry {
     /// @dev The admin must first approve this registry to spend `reward` collateral. The reward is pulled in this
     /// transaction; the registry grants the adapter only the exact allowance needed and then resets it to zero.
     /// Proposer/disputer bonds are paid directly to the OO by those participants and are not part of market creation.
-    /// `closeTime` is encoded for UMA voters and enforced for trading by the exchange; the OO does not itself
-    /// reject an early proposal, so the ancillary text instructs voters/proposers to treat it as premature.
+    /// `closeTime` is enforced for trading by the exchange and for OO proposals by the adapter callback.
     function createMarket(
         bytes32 marketKey,
         string calldata question,
@@ -99,7 +99,7 @@ contract BinaryMarketRegistry is IMarketRegistry {
             rewardToken.forceApprove(address(umaCtfAdapter), reward);
         }
 
-        questionId = umaCtfAdapter.initialize(ancillaryData, collateral, reward, proposalBond, liveness);
+        questionId = umaCtfAdapter.initialize(ancillaryData, collateral, reward, proposalBond, liveness, closeTime);
 
         if (reward != 0) rewardToken.forceApprove(address(umaCtfAdapter), 0);
         if (questionId == bytes32(0) || _markets[questionId].marketKey != bytes32(0)) revert InvalidConfiguration();
@@ -122,7 +122,7 @@ contract BinaryMarketRegistry is IMarketRegistry {
         return INegRiskAdapter(address(0));
     }
 
-    /// @notice The CTF oracle is the UmaCtfAdapter, not this registry.
+    /// @notice The CTF oracle is the adapter, not this registry.
     function getMarketIds(bytes32 questionId)
         external
         view
