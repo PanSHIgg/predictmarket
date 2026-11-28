@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/accounts/abi"
+	"github.com/ethereum/go-ethereum/accounts/abi/bind"
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 
 	"predictmarket/internal/bindings"
@@ -154,9 +156,16 @@ func (p *relayPipeline) processRequest(ctx context.Context, request *store.Relay
 		if err != nil {
 			return p.failRequest(ctx, current, err.Error())
 		}
+		if err := p.validateCallAccountOwnership(ctx, current); err != nil {
+			var lookup *relayOwnershipLookupError
+			if errors.As(err, &lookup) {
+				return err
+			}
+			return p.failRequest(ctx, current, err.Error())
+		}
 	}
 
-	outcome, err := p.executor.execute(ctx, current.RequestID, plan, relayTxState(current.Status), p.callbacksForRequest(current.RequestID))
+	outcome, err := p.executor.execute(ctx, current.RequestID, plan, relayTxState(current.Status), "", p.callbacksForRequest(current.RequestID))
 	if err != nil {
 		var preflight *preflightError
 		if errors.As(err, &preflight) {
@@ -181,6 +190,50 @@ func relayTxState(status string) txState {
 	default:
 		return txStateNew
 	}
+}
+
+type relayOwnershipLookupError struct{ err error }
+
+func (err *relayOwnershipLookupError) Error() string {
+	return "lookup smart account ownership: " + err.err.Error()
+}
+
+func (err *relayOwnershipLookupError) Unwrap() error { return err.err }
+
+// validateCallAccountOwnership proves that a CALL recipient is a smart account
+// deployed by the configured factory for the same owner named by the request.
+// The check is deliberately uncached: it runs once before the signed worker
+// transaction is first persisted, and avoiding a cache keeps factory redeploys
+// and ownership edge cases from depending on invalidation policy.
+func (p *relayPipeline) validateCallAccountOwnership(ctx context.Context, request *store.RelayRequest) error {
+	if request.Kind != store.RelayKindCall {
+		return nil
+	}
+	owner, err := parseEthereumAddress(request.Owner, "relay.owner")
+	if err != nil {
+		return err
+	}
+	account, err := parseEthereumAddress(request.Account, "relay.account")
+	if err != nil {
+		return err
+	}
+	factory, err := parseEthereumAddress(p.manifest.SmartAccountFactory, "manifest.smartAccountFactory")
+	if err != nil {
+		return err
+	}
+	caller, err := bindings.NewSmartAccountFactoryCaller(factory, p.executor.eth)
+	if err != nil {
+		return &relayOwnershipLookupError{err: fmt.Errorf("bind smart account factory %s: %w", factory, err)}
+	}
+	registeredOwner, err := caller.OwnerOf(&bind.CallOpts{Context: ctx}, account)
+	if err != nil {
+		return &relayOwnershipLookupError{err: fmt.Errorf("factory %s ownerOf(%s): %w", factory, account, err)}
+	}
+	if registeredOwner == (common.Address{}) || registeredOwner != owner {
+		return fmt.Errorf("relay account %s does not belong to owner %s according to factory %s (ownerOf=%s)",
+			account, owner, factory, registeredOwner)
+	}
+	return nil
 }
 
 // buildTxPlan constructs the exact calldata for a DEPLOY or CALL request. The
@@ -281,7 +334,7 @@ func (p *relayPipeline) callbacksForRequest(requestID string) txCallbacks {
 			return update(ctx, store.RelaySubmitted, tx, "")
 		},
 		OnConfirmed: func(ctx context.Context, tx *types.Transaction, receipt *store.Receipt) error {
-			return update(ctx, store.RelayConfirmed, tx, "")
+			return updateTerminalRelayStatus(ctx, p.executor, requestID, store.RelayConfirmed, strings.ToLower(tx.Hash().Hex()), receiptBlockHash(receipt), "", false)
 		},
 		OnReorg: func(ctx context.Context, tx *types.Transaction, receipt *store.Receipt) error {
 			reason := fmt.Sprintf("reorg: receipt block %s lost canonicality; waiting for re-inclusion", receiptBlockHash(receipt))
@@ -291,9 +344,31 @@ func (p *relayPipeline) callbacksForRequest(requestID string) txCallbacks {
 			return updateRelayStatusOnce(ctx, p.db, p.executor.chainID, requestID, store.RelaySubmitted, strings.ToLower(tx.Hash().Hex()), reason, true)
 		},
 		OnFailed: func(ctx context.Context, tx *types.Transaction, receipt *store.Receipt, reason string) error {
-			return update(ctx, store.RelayFailed, tx, reason)
+			return updateTerminalRelayStatus(ctx, p.executor, requestID, store.RelayFailed, strings.ToLower(tx.Hash().Hex()), receiptBlockHash(receipt), reason, true)
 		},
 	}
+}
+
+// updateTerminalRelayStatus applies the same write-time chain recheck as the
+// settlement fact log before mutating the user-visible terminal relay state.
+func updateTerminalRelayStatus(ctx context.Context, exec *executor, requestID, status, txHash, blockHash, reason string, failed bool) error {
+	expect := terminalReceiptExpectation{TxHash: txHash, BlockHash: blockHash, Failed: failed}
+	return exec.writeTerminalResult(ctx, expect, func(ctx context.Context, q store.Querier, validate func() error) error {
+		current, err := store.GetRelayRequest(ctx, q, exec.chainID, requestID)
+		if err != nil {
+			return err
+		}
+		if current == nil {
+			return fmt.Errorf("relay request %s not found", requestID)
+		}
+		if current.Status == status && strings.EqualFold(current.TxHash, txHash) {
+			return nil
+		}
+		if err := validate(); err != nil {
+			return err
+		}
+		return store.UpdateRelayStatus(ctx, q, exec.chainID, requestID, status, strings.ToLower(txHash), reason)
+	})
 }
 
 func updateRelayStatusOnce(ctx context.Context, db *store.DB, chainID int64, requestID, status, txHash, reason string, force bool) error {

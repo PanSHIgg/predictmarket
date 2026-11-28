@@ -132,7 +132,7 @@ func (p *settlementPipeline) processBatch(ctx context.Context, batch *store.Outb
 	}
 
 	callbacks := p.callbacks(batch.BatchID)
-	outcome, err := p.executor.execute(ctx, batch.BatchID, plan, settlementTxState(latest), callbacks)
+	outcome, err := p.executor.execute(ctx, batch.BatchID, plan, settlementTxState(latest), settlementMinedBlockHash(latest), callbacks)
 	if err != nil {
 		var preflight *preflightError
 		if errors.As(err, &preflight) {
@@ -183,6 +183,17 @@ func settlementTxState(latest *store.SettlementResultRow) txState {
 	}
 }
 
+// settlementMinedBlockHash reconstructs the last publicly mined canonical
+// block after a restart. Only a latest MINED row carries an active mined
+// publication: a subsequent SUBMITTED regression revision intentionally resets
+// this memory so re-inclusion is announced even if it lands in the same block.
+func settlementMinedBlockHash(latest *store.SettlementResultRow) string {
+	if latest == nil || latest.Status != store.ResultMined {
+		return ""
+	}
+	return latest.BlockHash
+}
+
 func (p *settlementPipeline) callbacks(batchID string) txCallbacks {
 	appendResult := func(ctx context.Context, status string, tx *types.Transaction, receipt *store.Receipt, reason string) error {
 		result := store.SettlementResultRow{
@@ -194,7 +205,13 @@ func (p *settlementPipeline) callbacks(batchID string) txCallbacks {
 		if receipt != nil {
 			result.BlockHash = strings.ToLower(receipt.BlockHash)
 		}
-		if err := appendSettlementResult(ctx, p.db, result); err != nil {
+		var err error
+		if result.TxHash != "" && (result.Status == store.ResultConfirmed || result.Status == store.ResultFailed) {
+			err = appendTerminalSettlementResult(ctx, p.executor, result)
+		} else {
+			err = appendSettlementResult(ctx, p.db, result)
+		}
+		if err != nil {
 			return err
 		}
 		if p.logger != nil {
@@ -244,22 +261,67 @@ func appendSettlementResultOnce(ctx context.Context, db *store.DB, result store.
 	if err != nil {
 		return err
 	}
-	// Terminal facts dedupe on status alone: the failure reason is enriched by
-	// a best-effort replay RPC whose output can vary between retries, so a
-	// retried terminal append must not emit a second terminal revision just
-	// because the reason string was re-derived differently.
-	if latest != nil && latest.Status == result.Status && result.Status == store.ResultFailed {
-		return nil
-	}
-	if latest != nil && latest.Status == result.Status &&
-		strings.EqualFold(latest.TxHash, result.TxHash) &&
-		strings.EqualFold(latest.BlockHash, result.BlockHash) &&
-		latest.Reason == result.Reason {
+	if duplicateSettlementResult(latest, result) {
 		return nil
 	}
 	result.TxHash = strings.ToLower(result.TxHash)
 	result.BlockHash = strings.ToLower(result.BlockHash)
 	return store.AppendSettlementResult(ctx, db.Pool, result)
+}
+
+// duplicateSettlementResult is the idempotency rule shared by ordinary and
+// chain-validated writes. Terminal failures dedupe on status alone because the
+// revert reason is enriched by a best-effort replay RPC whose exact text may
+// change between retries.
+func duplicateSettlementResult(latest *store.SettlementResultRow, result store.SettlementResultRow) bool {
+	if latest == nil || latest.Status != result.Status {
+		return false
+	}
+	if result.Status == store.ResultFailed {
+		return true
+	}
+	return strings.EqualFold(latest.TxHash, result.TxHash) &&
+		strings.EqualFold(latest.BlockHash, result.BlockHash) &&
+		latest.Reason == result.Reason
+}
+
+// appendTerminalSettlementResult is the chain-authorized terminal write. It
+// uses the same retry shape as the ordinary append path, but every attempt
+// revalidates the canonical receipt inside the database transaction that
+// appends the terminal revision.
+func appendTerminalSettlementResult(ctx context.Context, exec *executor, result store.SettlementResultRow) error {
+	var err error
+	for attempt := 0; attempt < 4; attempt++ {
+		err = appendTerminalSettlementResultOnce(ctx, exec, result)
+		var pgErr *pgconn.PgError
+		if err == nil || !errors.As(err, &pgErr) || pgErr.Code != "23505" {
+			return err
+		}
+	}
+	return err
+}
+
+func appendTerminalSettlementResultOnce(ctx context.Context, exec *executor, result store.SettlementResultRow) error {
+	result.TxHash = strings.ToLower(result.TxHash)
+	result.BlockHash = strings.ToLower(result.BlockHash)
+	expect := terminalReceiptExpectation{
+		TxHash:    result.TxHash,
+		BlockHash: result.BlockHash,
+		Failed:    result.Status == store.ResultFailed,
+	}
+	return exec.writeTerminalResult(ctx, expect, func(ctx context.Context, q store.Querier, validate func() error) error {
+		latest, err := store.LatestSettlementResult(ctx, q, result.BatchID)
+		if err != nil {
+			return err
+		}
+		if duplicateSettlementResult(latest, result) {
+			return nil
+		}
+		if err := validate(); err != nil {
+			return err
+		}
+		return store.AppendSettlementResult(ctx, q, result)
+	})
 }
 
 func (p *settlementPipeline) failBatch(ctx context.Context, batch *store.OutboxBatch, reason string) error {

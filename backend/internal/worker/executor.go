@@ -112,7 +112,7 @@ func (e *executor) hasPersistedTx(ctx context.Context, refID string) (bool, erro
 // signed attempts exist for one reference: this design never creates a second
 // nonce for an intent, so such rows mean operator-visible database corruption
 // rather than a recoverable replacement transaction.
-func (e *executor) execute(ctx context.Context, refID string, plan txPlan, initial txState, callbacks txCallbacks) (*txOutcome, error) {
+func (e *executor) execute(ctx context.Context, refID string, plan txPlan, initial txState, initialMinedBlockHash string, callbacks txCallbacks) (*txOutcome, error) {
 	workerTx, tx, err := e.loadOrCreateTx(ctx, refID, plan)
 	if err != nil {
 		return nil, err
@@ -140,7 +140,7 @@ func (e *executor) execute(ctx context.Context, refID string, plan txPlan, initi
 		}
 		state = txStateSubmitted
 	}
-	return e.track(ctx, tx, state, hasBroadcast, lastBroadcast, callbacks)
+	return e.track(ctx, tx, state, initialMinedBlockHash, hasBroadcast, lastBroadcast, callbacks)
 }
 
 func (e *executor) loadOrCreateTx(ctx context.Context, refID string, plan txPlan) (*store.WorkerTx, *types.Transaction, error) {
@@ -328,8 +328,9 @@ func isBenignSendError(err error) bool {
 		strings.Contains(message, "nonce too low")
 }
 
-func (e *executor) track(ctx context.Context, tx *types.Transaction, initial txState, hasBroadcast bool, lastBroadcast time.Time, callbacks txCallbacks) (*txOutcome, error) {
+func (e *executor) track(ctx context.Context, tx *types.Transaction, initial txState, initialMinedBlockHash string, hasBroadcast bool, lastBroadcast time.Time, callbacks txCallbacks) (*txOutcome, error) {
 	state := initial
+	lastMinedBlockHash := strings.ToLower(initialMinedBlockHash)
 	ticker := time.NewTicker(confirmationPollInterval)
 	defer ticker.Stop()
 
@@ -346,6 +347,10 @@ func (e *executor) track(ctx context.Context, tx *types.Transaction, initial txS
 				}
 			}
 			state = txStateSubmitted
+			// The regression itself is a new public revision. Any later canonical
+			// inclusion must be published again even if the transaction returns to
+			// the same block hash on a subsequent re-reorg.
+			lastMinedBlockHash = ""
 		}
 
 		if decision.Failed {
@@ -359,13 +364,22 @@ func (e *executor) track(ctx context.Context, tx *types.Transaction, initial txS
 		}
 
 		if decision.Mined || decision.Confirmed {
-			if state < txStateMined {
+			minedBlockHash := receiptBlockHash(receipt)
+			publishMined := state < txStateMined
+			if !publishMined && minedBlockHash != "" && !strings.EqualFold(minedBlockHash, lastMinedBlockHash) {
+				// Re-inclusion without a non-canonical gap still moves the receipt
+				// to a different canonical block. The public MINED fact must follow
+				// it instead of keeping the hash of the abandoned fork.
+				publishMined = true
+			}
+			if publishMined {
 				if callbacks.OnMined != nil {
 					if err := callbacks.OnMined(ctx, tx, receipt); err != nil {
 						return nil, err
 					}
 				}
 				state = txStateMined
+				lastMinedBlockHash = strings.ToLower(minedBlockHash)
 			}
 			if decision.Confirmed {
 				if state != txStateConfirmed && callbacks.OnConfirmed != nil {
@@ -397,14 +411,12 @@ func (e *executor) track(ctx context.Context, tx *types.Transaction, initial txS
 }
 
 func (e *executor) observe(ctx context.Context, tx *types.Transaction, state txState, hasBroadcast bool, lastBroadcast time.Time) (txDecision, *store.Receipt, error) {
-	receipt, err := store.AnyReceipt(ctx, e.db.Pool, e.chainID, tx.Hash().Hex())
+	snapshot, err := store.ReadReceiptSnapshot(ctx, e.db.Pool, e.chainID, e.confirmationDepth, tx.Hash().Hex())
 	if err != nil {
 		return txDecision{}, nil, err
 	}
-	confirmedTip, err := store.ConfirmedTip(ctx, e.db.Pool, e.chainID, e.confirmationDepth)
-	if err != nil {
-		return txDecision{}, nil, err
-	}
+	receipt := snapshot.Receipt
+	confirmedTip := snapshot.ConfirmedTip
 
 	age := time.Duration(0)
 	if hasBroadcast {
