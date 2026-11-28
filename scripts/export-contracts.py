@@ -123,6 +123,7 @@ def local_manifest(broadcast, rpc_url, deployer, uma_admin):
         raise ValueError("Expected a finished DeployDemo broadcast on chain 31337")
 
     receipts = {r["transactionHash"].lower(): r for r in broadcast["receipts"]}
+    deployed_at_block = min(int(str(r["blockNumber"]), 0) for r in broadcast["receipts"])
     deployments = {}
     for txn in broadcast["transactions"]:
         receipt = receipts.get((txn.get("hash") or "").lower())
@@ -305,6 +306,7 @@ def local_manifest(broadcast, rpc_url, deployer, uma_admin):
 
     return {
         "chainId": 31337,
+        "deployedAtBlock": deployed_at_block,
         "smartAccountFactory": factory,
         "uma": {
             "finder": created("Finder"),
