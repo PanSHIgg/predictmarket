@@ -1,0 +1,409 @@
+import type { ApiClient } from "./api";
+import { ApiRequestError } from "./api";
+import { MOCK_EVENTS } from "./mock-data";
+import type {
+  AccountPositions,
+  AuthChallenge,
+  Book,
+  BookDelta,
+  EventsPage,
+  Fill,
+  Market,
+  MarketEvent,
+  OrderStatus,
+  PlaceOrderRequest,
+  PlaceOrderResult,
+  SessionInfo,
+  WalletInfo,
+} from "./types";
+import { SIDE_BUY } from "./types";
+
+/**
+ * In-browser mock of the Go API. Implements the same contract so the UI can be
+ * developed and reviewed while the API writer is integrated. Books random-walk
+ * and push deltas; fills advance through the real settlement lifecycle so the
+ * MATCHED → SUBMITTED → MINED → CONFIRMED UX is exercisable end to end.
+ */
+
+const units = (shares: number) => BigInt(Math.round(shares * 100)) * 10_000n;
+const unitsStr = (shares: number) => units(shares).toString();
+
+function hexish(len: number): string {
+  const bytes = new Uint8Array(len / 2);
+  crypto.getRandomValues(bytes);
+  return "0x" + Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+interface MockBookState {
+  book: Book;
+  mid: number;
+  timer: ReturnType<typeof setInterval> | null;
+  subs: Set<(d: BookDelta) => void>;
+}
+
+interface MockState {
+  sessionWallet: string | null;
+  books: Map<string, MockBookState>;
+  orders: Map<string, OrderStatus & { outcome: "YES" | "NO" }>;
+  fills: Fill[];
+  userSubs: Set<(ev: { kind: "order.updated" | "fill.updated"; revision: string }) => void>;
+}
+
+const state: MockState = {
+  sessionWallet: null,
+  books: new Map(),
+  orders: new Map(),
+  fills: [],
+  userSubs: new Set(),
+};
+
+function latency(ms = 120): Promise<void> {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+function buildBook(conditionId: string, mid: number): Book {
+  const bids = [];
+  const asks = [];
+  for (let i = 1; i <= 7; i++) {
+    const bidTick = mid - i;
+    const askTick = mid + i;
+    if (bidTick >= 1) bids.push({ tick: bidTick, shares: unitsStr(8 + Math.random() * 160) });
+    if (askTick <= 99) asks.push({ tick: askTick, shares: unitsStr(8 + Math.random() * 160) });
+  }
+  return { conditionId, bookSeq: "1", bids, asks };
+}
+
+function bookStateFor(market: Market): MockBookState {
+  let s = state.books.get(market.conditionId);
+  if (!s) {
+    s = {
+      book: buildBook(market.conditionId, market.yesPriceTick ?? 50),
+      mid: market.yesPriceTick ?? 50,
+      timer: null,
+      subs: new Set(),
+    };
+    state.books.set(market.conditionId, s);
+  }
+  return s;
+}
+
+function randomWalk(s: MockBookState) {
+  const book = s.book;
+  const side = Math.random() < 0.5 ? "BID" : "ASK";
+  const levels = side === "BID" ? book.bids : book.asks;
+  if (levels.length === 0) return;
+  const idx = Math.floor(Math.random() * levels.length);
+  const level = levels[idx];
+  const current = BigInt(level.shares);
+  const deltaShares = (Math.random() - 0.42) * 24;
+  let next = current + units(deltaShares);
+  if (next < 0n) next = 0n;
+  if (next > units(240)) next = units(240);
+  level.shares = next.toString();
+  book.bookSeq = (BigInt(book.bookSeq) + 1n).toString();
+  const msg: BookDelta = {
+    conditionId: book.conditionId,
+    bookSeq: book.bookSeq,
+    changes: [{ side, tick: level.tick, shares: level.shares }],
+  };
+  for (const cb of s.subs) cb(msg);
+}
+
+function findMarket(marketId: string): Market | undefined {
+  for (const e of MOCK_EVENTS) {
+    const m = e.markets.find((x) => x.marketId === marketId);
+    if (m) return m;
+  }
+  return undefined;
+}
+
+function requireSession(): string {
+  if (!state.sessionWallet) throw new ApiRequestError("UNAUTHENTICATED", "session required", 401);
+  return state.sessionWallet;
+}
+
+function cloneEvent(e: MarketEvent): MarketEvent {
+  return { ...e, markets: e.markets.map((m) => ({ ...m })) };
+}
+
+export class MockApiClient implements ApiClient {
+  async listEvents(filter?: { kind?: string; status?: string }): Promise<EventsPage> {
+    await latency();
+    let events = MOCK_EVENTS.map(cloneEvent);
+    if (filter?.kind) events = events.filter((e) => e.kind === filter.kind);
+    if (filter?.status) events = events.filter((e) => e.status === filter.status);
+    for (const e of events) {
+      for (const m of e.markets) {
+        const s = bookStateFor(findMarket(m.marketId)!);
+        m.yesPriceTick = s.mid;
+      }
+    }
+    return { events };
+  }
+
+  async getEvent(eventId: string): Promise<MarketEvent> {
+    await latency(80);
+    const e = MOCK_EVENTS.find((x) => x.eventId === eventId);
+    if (!e) throw new ApiRequestError("EVENT_NOT_FOUND", "no such event", 404);
+    const copy = cloneEvent(e);
+    for (const m of copy.markets) {
+      const s = bookStateFor(findMarket(m.marketId)!);
+      m.yesPriceTick = s.mid;
+    }
+    return copy;
+  }
+
+  async getMarket(marketId: string): Promise<Market> {
+    await latency(60);
+    const m = findMarket(marketId);
+    if (!m) throw new ApiRequestError("MARKET_NOT_FOUND", "no such market", 404);
+    return { ...m };
+  }
+
+  async getBook(conditionId: string): Promise<Book> {
+    await latency(60);
+    const m = MOCK_EVENTS.flatMap((e) => e.markets).find((x) => x.conditionId === conditionId);
+    if (!m) throw new ApiRequestError("BOOK_NOT_FOUND", "no such book", 404);
+    const s = bookStateFor(m);
+    return {
+      conditionId,
+      bookSeq: s.book.bookSeq,
+      bids: s.book.bids.map((l) => ({ ...l })),
+      asks: s.book.asks.map((l) => ({ ...l })),
+    };
+  }
+
+  async challenge(wallet: string, chainId: number): Promise<AuthChallenge> {
+    await latency(80);
+    const nonce = hexish(16).slice(2);
+    const message = [
+      `localhost wants you to sign in with your Ethereum account:`,
+      wallet,
+      ``,
+      `Sign in to PredictMarket (local dev).`,
+      ``,
+      `URI: http://localhost:3000`,
+      `Version: 1`,
+      `Chain ID: ${chainId}`,
+      `Nonce: ${nonce}`,
+      `Issued At: ${new Date().toISOString()}`,
+    ].join("\n");
+    return { message, nonce, expiresAt: new Date(Date.now() + 300_000).toISOString() };
+  }
+
+  async createSession(_message: string, _signature: string): Promise<SessionInfo> {
+    await latency(100);
+    const walletMatch = _message.match(/0x[a-fA-F0-9]{40}/);
+    state.sessionWallet = walletMatch ? walletMatch[0] : "0x0000000000000000000000000000000000000001";
+    return { wallet: state.sessionWallet, expiresAt: new Date(Date.now() + 86_400_000).toISOString() };
+  }
+
+  async endSession(): Promise<void> {
+    state.sessionWallet = null;
+  }
+
+  async session(): Promise<SessionInfo | null> {
+    if (!state.sessionWallet) return null;
+    return { wallet: state.sessionWallet, expiresAt: new Date(Date.now() + 86_400_000).toISOString() };
+  }
+
+  async placeOrder(req: PlaceOrderRequest): Promise<PlaceOrderResult> {
+    requireSession();
+    await latency(180);
+    const market = findMarket(req.marketId);
+    if (!market) throw new ApiRequestError("MARKET_NOT_FOUND", "no such market", 404);
+    const s = bookStateFor(market);
+    const isYes = req.order.tokenId === market.yesTokenId;
+    const outcome = isYes ? ("YES" as const) : ("NO" as const);
+    // BUY orders want shares (takerAmount); SELL orders offer shares (makerAmount)
+    const sharesUnits = BigInt(req.order.side === SIDE_BUY ? req.order.takerAmount : req.order.makerAmount);
+    const quoteUnits = BigInt(req.order.makerAmount);
+    const tick =
+      req.order.side === SIDE_BUY
+        ? Number((quoteUnits * 100n) / (sharesUnits === 0n ? 1n : sharesUnits))
+        : Number((BigInt(req.order.takerAmount) * 100n) / (sharesUnits === 0n ? 1n : sharesUnits));
+    const yesTick = outcome === "YES" ? tick : 100 - tick;
+
+    const orderHash = hexish(64);
+    const now = new Date().toISOString();
+    const status: OrderStatus & { outcome: "YES" | "NO" } = {
+      orderHash,
+      marketId: req.marketId,
+      outcomeLabel: market.outcomeLabel,
+      side: req.order.side,
+      timeInForce: req.timeInForce,
+      yesPriceTick: yesTick,
+      totalShares: sharesUnits.toString(),
+      unmatchedShares: sharesUnits.toString(),
+      pendingShares: "0",
+      confirmedShares: "0",
+      closedUnfilledShares: "0",
+      reservedFeeAmount: "0",
+      openState: "OPEN",
+      createdAt: now,
+      revision: "1",
+      outcome,
+    };
+
+    // naive crossing simulation: a buy at/above best ask (in its own token coords) fills immediately
+    const bestAsk = s.book.asks[0];
+    const bestBid = s.book.bids[0];
+    let matched = 0n;
+    if (req.order.side === SIDE_BUY && outcome === "YES" && bestAsk && yesTick >= bestAsk.tick) {
+      matched = sharesUnits < BigInt(bestAsk.shares) ? sharesUnits : BigInt(bestAsk.shares);
+    }
+    if (matched > 0n) {
+      status.unmatchedShares = (sharesUnits - matched).toString();
+      status.pendingShares = matched.toString();
+      const fill: Fill = {
+        fillId: hexish(16),
+        orderHash,
+        marketId: req.marketId,
+        outcomeLabel: market.outcomeLabel,
+        side: req.order.side,
+        role: "TAKER",
+        shares: matched.toString(),
+        yesPriceTick: bestAsk!.tick,
+        feeAmount: ((matched * BigInt(market.feeRateBps) * BigInt(bestAsk!.tick) * BigInt(100 - bestAsk!.tick)) / 100_000_000n).toString(),
+        status: "MATCHED",
+        revision: "1",
+        createdAt: now,
+      };
+      state.fills.unshift(fill);
+      const stages: Fill["status"][] = ["SUBMITTED", "MINED", "CONFIRMED"];
+      stages.forEach((stage, i) => {
+        setTimeout(() => {
+          fill.status = stage;
+          fill.revision = (i + 2).toString();
+          if (stage === "MINED") fill.txHash = hexish(64);
+          if (stage === "CONFIRMED") {
+            status.confirmedShares = (BigInt(status.confirmedShares) + matched).toString();
+            status.pendingShares = "0";
+            status.revision = (BigInt(status.revision) + 1n).toString();
+          }
+          for (const cb of state.userSubs) cb({ kind: "fill.updated", revision: fill.revision });
+        }, 2200 * (i + 1));
+      });
+    }
+
+    state.orders.set(orderHash, status);
+    for (const cb of state.userSubs) cb({ kind: "order.updated", revision: "1" });
+    return {
+      orderHash,
+      status,
+      matchedShares: matched.toString(),
+      queuedShares: (sharesUnits - matched).toString(),
+    };
+  }
+
+  async getOrder(orderHash: string): Promise<OrderStatus> {
+    requireSession();
+    const o = state.orders.get(orderHash);
+    if (!o) throw new ApiRequestError("ORDER_NOT_FOUND", "no such order", 404);
+    return { ...o };
+  }
+
+  async cancelOrder(orderHash: string): Promise<{ pendingShares: string }> {
+    requireSession();
+    await latency(120);
+    const o = state.orders.get(orderHash);
+    if (!o) throw new ApiRequestError("ORDER_NOT_FOUND", "no such order", 404);
+    o.closedUnfilledShares = (BigInt(o.closedUnfilledShares) + BigInt(o.unmatchedShares)).toString();
+    o.unmatchedShares = "0";
+    o.openState = BigInt(o.pendingShares) > 0n || BigInt(o.confirmedShares) > 0n ? o.openState : "CLOSED";
+    if (o.unmatchedShares === "0" && o.pendingShares === "0") o.openState = "CLOSED";
+    o.revision = (BigInt(o.revision) + 1n).toString();
+    for (const cb of state.userSubs) cb({ kind: "order.updated", revision: o.revision });
+    return { pendingShares: o.pendingShares };
+  }
+
+  async listOrders(filter?: { marketId?: string; openOnly?: boolean }): Promise<OrderStatus[]> {
+    requireSession();
+    await latency(80);
+    let out = [...state.orders.values()].map((o) => ({ ...o }));
+    if (filter?.marketId) out = out.filter((o) => o.marketId === filter.marketId);
+    if (filter?.openOnly) out = out.filter((o) => o.openState === "OPEN");
+    return out.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
+  async listFills(): Promise<Fill[]> {
+    requireSession();
+    await latency(80);
+    return state.fills.map((f) => ({ ...f }));
+  }
+
+  async positions(): Promise<AccountPositions[]> {
+    requireSession();
+    await latency(80);
+    const btc = findMarket("btc150k-yes")!;
+    const nvda = findMarket("fivetrillion-nvda")!;
+    return [
+      {
+        account: state.sessionWallet!,
+        accountKind: "EOA",
+        collateral: units(250).toString(),
+        reservedCollateral: units(12).toString(),
+        positions: [
+          {
+            marketId: btc.marketId,
+            eventId: btc.eventId,
+            eventTitle: "Will Bitcoin close above $150,000 on Dec 31, 2026?",
+            outcomeLabel: "Yes",
+            yesShares: units(10).toString(),
+            noShares: "0",
+            reservedYesShares: "0",
+            reservedNoShares: "0",
+            redeemable: false,
+            yesPriceTick: btc.yesPriceTick,
+          },
+          {
+            marketId: nvda.marketId,
+            eventId: nvda.eventId,
+            eventTitle: "First company to reach a $5 trillion market cap?",
+            outcomeLabel: "Nvidia",
+            yesShares: "0",
+            noShares: units(6).toString(),
+            reservedYesShares: "0",
+            reservedNoShares: "0",
+            redeemable: false,
+            yesPriceTick: nvda.yesPriceTick,
+          },
+        ],
+      },
+    ];
+  }
+
+  async walletInfo(): Promise<WalletInfo> {
+    requireSession();
+    return {
+      owner: state.sessionWallet!,
+      account: "0x" + "ab12".repeat(10),
+      deployed: false,
+      nonce: "0",
+      sponsorshipAvailable: true,
+      relayers: ["0x0000000000000000000000000000000000004052"],
+    };
+  }
+
+  subscribeBook(conditionId: string, onDelta: (delta: BookDelta) => void): () => void {
+    const m = MOCK_EVENTS.flatMap((e) => e.markets).find((x) => x.conditionId === conditionId);
+    if (!m) return () => {};
+    const s = bookStateFor(m);
+    s.subs.add(onDelta);
+    if (!s.timer) {
+      s.timer = setInterval(() => randomWalk(s), 1600 + Math.random() * 1200);
+    }
+    return () => {
+      s.subs.delete(onDelta);
+      if (s.subs.size === 0 && s.timer) {
+        clearInterval(s.timer);
+        s.timer = null;
+      }
+    };
+  }
+
+  subscribeUser(onEvent: (ev: { kind: "order.updated" | "fill.updated"; revision: string }) => void): () => void {
+    state.userSubs.add(onEvent);
+    return () => state.userSubs.delete(onEvent);
+  }
+}
