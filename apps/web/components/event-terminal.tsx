@@ -82,6 +82,12 @@ export function EventTerminal({ eventId }: { eventId: string }) {
         <h1 className="mt-2 max-w-3xl text-2xl font-semibold tracking-tight text-ink">{event.title}</h1>
       </div>
 
+      {/* resolution state is a market-wide signal — whether the price is still
+          live or the outcome is proposed/locked matters to every viewer, so it
+          sits as a top banner rather than buried in a column (returns null
+          while trading) */}
+      <div className="mb-5"><ResolutionPanel key={market.marketId} market={market} /></div>
+
       {event.kind === "NEGRISK" && (
         <div className="mb-5 flex flex-wrap gap-2">
           {event.markets.map((m, i) => {
@@ -127,9 +133,6 @@ export function EventTerminal({ eventId }: { eventId: string }) {
               )}
             </div>
           </section>
-
-          <ResolutionPanel key={market.marketId} market={market} />
-          <SplitPanel market={market} />
 
           <MarketOrders marketId={market.marketId} />
 
@@ -180,6 +183,9 @@ export function EventTerminal({ eventId }: { eventId: string }) {
             priceTick={priceTick}
             onPriceChange={onPriceChangeSafe}
           />
+          <div className="mt-4">
+            <SplitPanel market={market} />
+          </div>
         </div>
       </div>
     </div>
