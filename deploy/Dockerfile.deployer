@@ -1,0 +1,19 @@
+# One-shot contract deployer image: foundry toolchain + python3, vendored
+# contract dependencies installed and sha256-verified at build time, contracts
+# precompiled so container start only broadcasts and exports the manifest.
+# syntax=docker/dockerfile:1
+FROM ghcr.io/foundry-rs/foundry:v1.9.0
+USER root
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends python3 curl ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
+COPY scripts/install-contract-deps.sh scripts/export-contracts.py /app/scripts/
+COPY contracts/foundry.toml contracts/upstream.lock /app/contracts/
+COPY contracts/upstream-manifests /app/contracts/upstream-manifests
+COPY contracts/src /app/contracts/src
+COPY contracts/script /app/contracts/script
+RUN bash scripts/install-contract-deps.sh \
+ && cd contracts && forge build --skip test
+COPY deploy/deployer-entrypoint.sh /app/deployer-entrypoint.sh
+ENTRYPOINT ["bash", "/app/deployer-entrypoint.sh"]

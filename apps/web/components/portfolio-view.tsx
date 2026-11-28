@@ -5,7 +5,7 @@ import { ArrowUpRight } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 import { toast } from "sonner";
-import { getApiClient } from "@/lib/client";
+import { getApiClient, isMockMode } from "@/lib/client";
 import { formatProb, formatShares, formatTick, formatUsd, shortAddress, shortHash } from "@/lib/format";
 import { eventHref } from "@/lib/market-entry";
 import { mergeablePairs } from "@/lib/position-ops";
@@ -67,8 +67,9 @@ export function PortfolioView() {
 function AccountStrip() {
   const api = getApiClient();
   const { address } = useWallet();
-  const { data: wallet } = useQuery({ queryKey: ["wallet-info", address], queryFn: () => api.walletInfo() });
-  const { data: accounts } = useQuery({ queryKey: ["positions", address], queryFn: () => api.positions() });
+  const refetchInterval = isMockMode() ? false : 15_000;
+  const { data: wallet } = useQuery({ queryKey: ["wallet-info", address], queryFn: () => api.walletInfo(), refetchInterval });
+  const { data: accounts } = useQuery({ queryKey: ["positions", address], queryFn: () => api.positions(), refetchInterval });
 
   return (
     <div className="grid gap-3 sm:grid-cols-2">
@@ -98,8 +99,7 @@ function AccountStrip() {
           </div>
           <div className="tnum mt-0.5 text-xs text-ink-3">{shortAddress(wallet.account)}</div>
           <p className="mt-2 text-xs leading-relaxed text-ink-3">
-            Sponsored deployment and redemptions go through the relayer — you sign, the relayer pays gas. Direct
-            on-chain execution at your own cost always remains available.
+            Relayer availability is reported by the API. This panel does not submit wallet transactions.
           </p>
         </section>
       )}
@@ -110,7 +110,7 @@ function AccountStrip() {
 function PositionsTable() {
   const api = getApiClient();
   const { address } = useWallet();
-  const { data, isLoading, isError, refetch } = useQuery({ queryKey: ["positions", address], queryFn: () => api.positions() });
+  const { data, isLoading, isError, refetch } = useQuery({ queryKey: ["positions", address], queryFn: () => api.positions(), refetchInterval: isMockMode() ? false : 15_000 });
 
   if (isLoading) return <Skeleton className="h-48" />;
   if (isError) {
@@ -176,22 +176,24 @@ function PositionsTable() {
 
 function OrdersTable() {
   const api = getApiClient();
-  const { data, isLoading } = useQuery({
-    queryKey: ["orders"],
+  const { address } = useWallet();
+  const { data, isLoading, isError } = useQuery({
+    queryKey: ["orders", address],
     queryFn: () => api.listOrders(),
-    refetchInterval: 4000,
+    refetchInterval: 30_000,
   });
   if (isLoading) return <Skeleton className="h-48" />;
+  if (isError) return <EmptyTable copy="Orders could not load." />;
   if (!data?.length) return <EmptyTable copy="No orders yet." />;
 
   return (
-    <section className="overflow-hidden rounded-xl border border-line bg-raised">
+    <section className="overflow-x-auto rounded-xl border border-line bg-raised">
       <table className="w-full text-[13px]">
         <thead>
           <tr className="border-b border-line text-left text-[11px] text-ink-3">
             <th className="px-4 py-2 font-medium">Order</th>
             <th className="py-2 font-medium">Side</th>
-            <th className="py-2 text-right font-medium">Price</th>
+            <th className="py-2 text-right font-medium">YES price</th>
             <th className="py-2 text-right font-medium">Total</th>
             <th className="py-2 text-right font-medium">Resting</th>
             <th className="py-2 text-right font-medium">Settling</th>
@@ -234,23 +236,25 @@ const FILL_TONE: Record<Fill["status"], "yes" | "warn" | "no" | "accent" | "neut
 
 function FillsTable() {
   const api = getApiClient();
-  const { data, isLoading } = useQuery({
-    queryKey: ["fills"],
+  const { address } = useWallet();
+  const { data, isLoading, isError } = useQuery({
+    queryKey: ["fills", address],
     queryFn: () => api.listFills(),
-    refetchInterval: 4000,
+    refetchInterval: 30_000,
   });
   if (isLoading) return <Skeleton className="h-48" />;
+  if (isError) return <EmptyTable copy="Fills could not load." />;
   if (!data?.length) return <EmptyTable copy="No fills yet — matched orders progress through on-chain settlement here." />;
 
   return (
-    <section className="overflow-hidden rounded-xl border border-line bg-raised">
+    <section className="overflow-x-auto rounded-xl border border-line bg-raised">
       <table className="w-full text-[13px]">
         <thead>
           <tr className="border-b border-line text-left text-[11px] text-ink-3">
             <th className="px-4 py-2 font-medium">Fill</th>
             <th className="py-2 font-medium">Side</th>
             <th className="py-2 font-medium">Role</th>
-            <th className="py-2 text-right font-medium">Price</th>
+            <th className="py-2 text-right font-medium">YES price</th>
             <th className="py-2 text-right font-medium">Shares</th>
             <th className="py-2 text-right font-medium">Fee</th>
             <th className="py-2 text-right font-medium">Tx</th>

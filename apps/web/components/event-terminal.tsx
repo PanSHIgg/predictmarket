@@ -4,7 +4,7 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import Link from "next/link";
 import { ArrowLeft, ArrowUpRight, CandlestickChart, Clock, Layers3, Scale } from "lucide-react";
-import { getApiClient } from "@/lib/client";
+import { getApiClient, isMockMode } from "@/lib/client";
 import { formatProb, formatTick, relativeClose } from "@/lib/format";
 import { eventHref, marketResolution, resolutionLabel, type MarketView } from "@/lib/market-entry";
 import type { Market } from "@/lib/types";
@@ -26,6 +26,7 @@ export function EventTerminal({ eventId, marketId, view }: { eventId: string; ma
   const { data: event, isLoading, refetch } = useQuery({
     queryKey: ["event", eventId],
     queryFn: () => api.getEvent(eventId),
+    refetchInterval: isMockMode() ? false : 15_000,
   });
 
   if (isLoading) {
@@ -141,7 +142,7 @@ export function EventTerminal({ eventId, marketId, view }: { eventId: string; ma
       </nav>
 
       {activeView === "trade" && <TradingWorkspace key={market.marketId} market={market} />}
-      {activeView === "positions" && <MarketPositions key={market.marketId} market={market} />}
+      {activeView === "positions" && <MarketPositions key={market.marketId} market={market} event={event} />}
       {activeView === "resolution" && (
         <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
           <ResolutionPanel key={market.marketId} market={market} event={event} />

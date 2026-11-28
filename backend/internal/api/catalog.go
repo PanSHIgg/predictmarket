@@ -195,7 +195,8 @@ func (s *Server) marketRows(ctx context.Context, q store.Querier, a anchor, cond
 			Kind: kind, ClosesAt: time.Unix(int64(reg.CloseTime), 0).UTC(), TickSize: "0.01", SizeStep: "0.01",
 			FeeRateBps: reg.FeeRateBps, FeeReceiver: strings.ToLower(reg.FeeReceiver.Hex()),
 			SigningDomain: signingDomain{exchangeName, exchangeVersion, s.manifest.ChainID, p.Exchange},
-			CTF:           p.CTF, TradeCollateral: p.TradeCollateral, PositionCollateral: p.PositionCollateral, NegRiskAdapter: p.NegRiskAdapter,
+			CTF:           p.CTF, TradeCollateral: p.TradeCollateral, PositionCollateral: p.PositionCollateral,
+			NegRiskAdapter: p.NegRiskAdapter, NegRiskOperator: p.NegRiskOperator, UmaCtfAdapter: p.UmaCtfAdapter,
 		})
 	}
 	return result, rows.Err()
@@ -255,6 +256,7 @@ func (s *Server) describeMarket(ctx context.Context, a anchor, m market, now tim
 		return m, e, err
 	}
 	m.EventID = e.EventID
+	m.OracleQuestionID = common.Hash(questionID).Hex()
 	e.Title, e.ResolutionSource, e.Rules = ancillaryMetadata(string(question.AncillaryData))
 	if e.Title == "" {
 		e.Title = m.QuestionID
@@ -326,7 +328,7 @@ func (s *Server) resolutionAt(opts *bind.CallOpts, m market, question bindings.U
 	if err != nil {
 		return resolution{}, err
 	}
-	r := resolution{Phase: "AWAITING_PROPOSAL"}
+	r := resolution{Phase: "AWAITING_PROPOSAL", Paused: question.Paused}
 	switch {
 	case request.Disputer != (common.Address{}):
 		r.Phase = "DISPUTED"
@@ -342,6 +344,8 @@ func (s *Server) resolutionAt(opts *bind.CallOpts, m market, question bindings.U
 			r.ProposedOutcome = "NO"
 		} else if request.ProposedPrice.Cmp(big.NewInt(1e18)) == 0 {
 			r.ProposedOutcome = "YES"
+		} else if request.ProposedPrice.Cmp(big.NewInt(5e17)) == 0 {
+			r.ProposedOutcome = "UNKNOWN"
 		}
 	}
 	return r, nil
@@ -384,6 +388,7 @@ func (s *Server) describeEvents(ctx context.Context, tx pgx.Tx, a anchor, items 
 			return nil, err
 		}
 		count := 0
+		var latest int64
 		for _, id := range ids {
 			at, err := s.chainAPI.operator.ReportedAt(a.opts(ctx), id)
 			if err != nil {
@@ -391,6 +396,7 @@ func (s *Server) describeEvents(ctx context.Context, tx pgx.Tx, a anchor, items 
 			}
 			if at.Sign() > 0 {
 				count++
+				latest = max(latest, at.Int64())
 			}
 		}
 		e.ReportedOutcomes = &count
@@ -405,6 +411,32 @@ func (s *Server) describeEvents(ctx context.Context, tx pgx.Tx, a anchor, items 
 			e.Status = "RESOLVED"
 		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return nil, err
+		}
+		if e.Status != "RESOLVED" && count > 0 && count == int(e.TotalOutcomes) {
+			opts := a.opts(ctx)
+			winners := 0
+			for _, id := range ids {
+				yes, err := s.chainAPI.operator.Results(opts, id)
+				if err != nil {
+					return nil, err
+				}
+				if yes {
+					winners++
+				}
+			}
+			e.ReportedWinners = &winners
+			state, err := s.chainAPI.operator.Events(opts, common.HexToHash(e.AdapterMarketID))
+			if err != nil {
+				return nil, err
+			}
+			if winners == 1 && state.EmergencyReadyAt.Sign() == 0 {
+				delay, err := s.chainAPI.operator.DELAYPERIOD(opts)
+				if err != nil {
+					return nil, err
+				}
+				at := time.Unix(latest+delay.Int64(), 0).UTC()
+				e.FinalizableAt = &at
+			}
 		}
 	}
 	sort.Slice(result, func(i, j int) bool { return result[i].EventID < result[j].EventID })

@@ -3,6 +3,7 @@ import type {
   AuthChallenge,
   Book,
   BookDelta,
+  ChainInfo,
   EventKind,
   EventsPage,
   Fill,
@@ -11,6 +12,8 @@ import type {
   OrderStatus,
   PlaceOrderRequest,
   PlaceOrderResult,
+  RelayCall,
+  RelayResult,
   SessionInfo,
   TimeInForce,
   WalletInfo,
@@ -20,13 +23,13 @@ import type {
  * Frontend API boundary. Two implementations exist:
  *  - HttpApiClient talks to the Go API (REST + /v1/ws), per API_DESIGN.md
  *  - MockApiClient simulates the same contract in-browser for UI development
- * The Go API writer is still being integrated; components only depend on this interface.
  */
 export interface ApiClient {
+  chainInfo(): Promise<ChainInfo | null>;
   listEvents(filter?: { kind?: EventKind; status?: string; cursor?: string }): Promise<EventsPage>;
   getEvent(eventId: string): Promise<MarketEvent>;
   getMarket(marketId: string): Promise<Market>;
-  getBook(conditionId: string): Promise<Book>;
+  getBook(conditionId: string, signal?: AbortSignal): Promise<Book>;
 
   challenge(wallet: string, chainId: number): Promise<AuthChallenge>;
   createSession(message: string, signature: string): Promise<SessionInfo>;
@@ -40,15 +43,37 @@ export interface ApiClient {
   listFills(filter?: { orderHash?: string }): Promise<Fill[]>;
   positions(): Promise<AccountPositions[]>;
   walletInfo(): Promise<WalletInfo>;
+  relayDeploy(): Promise<RelayResult>;
+  relayCall(call: RelayCall): Promise<RelayResult>;
+  relayStatus(requestId: string): Promise<RelayResult>;
 
   /**
    * Subscribe to incremental book updates. Returns an unsubscribe function.
    * Contract (API_DESIGN.md §3): buffer deltas, refetch snapshot, drop anything
    * not newer than the snapshot, apply the rest in sequence.
    */
-  subscribeBook(conditionId: string, onDelta: (delta: BookDelta) => void, onResync?: () => void): () => void;
-  subscribeUser(onEvent: (ev: { kind: "order.updated" | "fill.updated"; revision: string }) => void): () => void;
+  subscribeBook(conditionId: string, handlers: BookStream): () => void;
+  subscribeUser(handlers: UserStream): () => void;
 }
+
+export interface BookStream {
+  onDelta: (delta: BookDelta) => void;
+  onReady: () => void;
+  onDisconnect: () => void;
+}
+
+export interface UserStream {
+  onUpdate: () => void;
+  onReady: () => void;
+  onSessionEnded: () => void;
+}
+
+type StreamFrame = Partial<BookDelta> & {
+  topic?: string;
+  subscription?: string;
+  kind?: string;
+  code?: string;
+};
 
 export class ApiRequestError extends Error {
   constructor(
@@ -80,13 +105,17 @@ async function parseError(res: Response): Promise<never> {
 }
 
 export class HttpApiClient implements ApiClient {
-  constructor(private base: string = DEFAULT_BASE) {}
+  private base: string;
+  constructor(base = DEFAULT_BASE) {
+    this.base = base.replace(/\/+$/, "");
+  }
 
   private async req<T>(path: string, init?: RequestInit): Promise<T> {
     const res = await fetch(`${this.base}${path}`, {
       ...init,
       credentials: "include",
-      headers: { "content-type": "application/json", ...init?.headers },
+      cache: "no-store",
+      headers: init?.body ? { "content-type": "application/json" } : undefined,
     });
     if (!res.ok) return parseError(res);
     return res.json() as Promise<T>;
@@ -100,14 +129,17 @@ export class HttpApiClient implements ApiClient {
     const suffix = q.size ? `?${q}` : "";
     return this.req<EventsPage>(`/v1/events${suffix}`);
   }
+  chainInfo() {
+    return this.req<ChainInfo>("/v1/chain");
+  }
   getEvent(eventId: string) {
-    return this.req<MarketEvent>(`/v1/events/${eventId}`);
+    return this.req<MarketEvent>(`/v1/events/${encodeURIComponent(eventId)}`);
   }
   getMarket(marketId: string) {
-    return this.req<Market>(`/v1/markets/${marketId}`);
+    return this.req<Market>(`/v1/markets/${encodeURIComponent(marketId)}`);
   }
-  getBook(conditionId: string) {
-    return this.req<Book>(`/v1/books/${conditionId}`);
+  getBook(conditionId: string, signal?: AbortSignal) {
+    return this.req<Book>(`/v1/books/${encodeURIComponent(conditionId)}`, { signal });
   }
 
   challenge(wallet: string, chainId: number) {
@@ -165,42 +197,93 @@ export class HttpApiClient implements ApiClient {
   walletInfo() {
     return this.req<WalletInfo>(`/v1/me/wallet`);
   }
-
-  subscribeBook(conditionId: string, onDelta: (delta: BookDelta) => void, onResync?: () => void) {
-    const wsBase = this.base.replace(/^http/, "ws");
-    const ws = new WebSocket(`${wsBase}/v1/ws`);
-    ws.onopen = () => {
-      ws.send(JSON.stringify({ op: "subscribe", topic: "book", conditionId }));
-    };
-    ws.onmessage = (ev) => {
-      try {
-        const msg = JSON.parse(ev.data);
-        if (msg.topic === "book" && msg.conditionId === conditionId) {
-          onDelta({ conditionId, bookSeq: msg.bookSeq, changes: msg.changes });
-        }
-      } catch {
-        /* malformed frame — ignore */
-      }
-    };
-    ws.onclose = () => onResync?.();
-    return () => ws.close();
+  relayDeploy() {
+    return this.req<RelayResult>("/v1/relay/deploy", { method: "POST", body: "{}" });
+  }
+  relayCall(call: RelayCall) {
+    return this.req<RelayResult>("/v1/relay/transactions", { method: "POST", body: JSON.stringify(call) });
+  }
+  relayStatus(requestId: string) {
+    return this.req<RelayResult>(`/v1/relay/transactions/${encodeURIComponent(requestId)}`);
   }
 
-  subscribeUser(onEvent: (ev: { kind: "order.updated" | "fill.updated"; revision: string }) => void) {
-    const wsBase = this.base.replace(/^http/, "ws");
-    const ws = new WebSocket(`${wsBase}/v1/ws`);
-    ws.onopen = () => {
-      ws.send(JSON.stringify({ op: "subscribe", topic: "user" }));
-    };
-    ws.onmessage = (ev) => {
-      try {
-        const msg = JSON.parse(ev.data);
-        if (msg.topic === "user") onEvent({ kind: msg.kind, revision: msg.revision });
-      } catch {
-        /* malformed frame — ignore */
+  subscribeBook(conditionId: string, handlers: BookStream) {
+    return this.stream("book", conditionId.toLowerCase(), handlers.onReady, (msg) => {
+      if (msg.kind === "book.delta" && msg.conditionId?.toLowerCase() === conditionId.toLowerCase() &&
+          typeof msg.bookSeq === "string" && /^\d+$/.test(msg.bookSeq) && Array.isArray(msg.changes)) {
+        handlers.onDelta({ conditionId, bookSeq: msg.bookSeq, changes: msg.changes });
       }
+    }, handlers.onDisconnect);
+  }
+
+  subscribeUser(handlers: UserStream) {
+    return this.stream("user", undefined, handlers.onReady, (msg) => {
+      if (msg.kind === "order.updated" || msg.kind === "fill.updated") handlers.onUpdate();
+    }, undefined, handlers.onSessionEnded);
+  }
+
+  private stream(
+    topic: "book" | "user",
+    conditionId: string | undefined,
+    onReady: () => void,
+    onData: (frame: StreamFrame) => void,
+    onDisconnect?: () => void,
+    onSessionEnded?: () => void,
+  ) {
+    let socket: WebSocket;
+    let stopped = false;
+    let backoff = 250;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    let handshake: ReturnType<typeof setTimeout> | undefined;
+    const stop = () => {
+      stopped = true;
+      clearTimeout(retry);
+      clearTimeout(handshake);
+      socket.close();
     };
-    return () => ws.close();
+    const connect = () => {
+      const ws = new WebSocket(`${this.base.replace(/^http/, "ws")}/v1/ws`);
+      socket = ws;
+      let acknowledged = false;
+      handshake = setTimeout(() => ws.close(), 8_000);
+      ws.onopen = () => ws.send(JSON.stringify({ op: "subscribe", topic, conditionId }));
+      ws.onmessage = ({ data }) => {
+        if (stopped || socket !== ws) return;
+        let msg: StreamFrame;
+        try {
+          msg = JSON.parse(data);
+        } catch {
+          return;
+        }
+        if (!msg || typeof msg !== "object") return;
+        if (topic === "user" && msg.kind === "error" && msg.code === "UNAUTHENTICATED") {
+          stop();
+          onSessionEnded?.();
+        } else if (!acknowledged && msg.kind === "subscribed" && msg.subscription === topic &&
+            (topic === "user" || msg.conditionId?.toLowerCase() === conditionId)) {
+          clearTimeout(handshake);
+          acknowledged = true;
+          backoff = 250;
+          onReady();
+        } else if (acknowledged && msg.topic === topic) {
+          onData(msg);
+        }
+      };
+      ws.onclose = ({ code }) => {
+        if (stopped || socket !== ws) return;
+        clearTimeout(handshake);
+        if (topic === "user" && code === 1008) {
+          stop();
+          onSessionEnded?.();
+          return;
+        }
+        if (acknowledged) onDisconnect?.();
+        retry = setTimeout(connect, backoff);
+        backoff = Math.min(backoff * 2, 8_000);
+      };
+    };
+    connect();
+    return stop;
   }
 }
 

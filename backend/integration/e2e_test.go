@@ -37,7 +37,7 @@ type e2eEnv struct {
 	dbURL     string
 }
 
-func setupEnv(t *testing.T) *e2eEnv {
+func setupEnv(t testing.TB) *e2eEnv {
 	t.Helper()
 	dbURL := os.Getenv("TEST_DATABASE_URL")
 	rpcURL := os.Getenv("TEST_RPC_URL")
@@ -113,7 +113,7 @@ func setupEnv(t *testing.T) *e2eEnv {
 }
 
 // startIndexer launches one in-process indexer against the harness chain.
-func startIndexer(t *testing.T, env *e2eEnv, ctx context.Context) {
+func startIndexer(t testing.TB, env *e2eEnv, ctx context.Context) {
 	t.Helper()
 	raw, err := rpc.DialContext(ctx, env.rpcURL)
 	if err != nil {
@@ -144,7 +144,7 @@ func startIndexer(t *testing.T, env *e2eEnv, ctx context.Context) {
 
 // startWorker launches the worker pipelines in-process with the standard
 // development keys: operator is anvil account 3, relayer account 0.
-func startWorker(t *testing.T, env *e2eEnv, ctx context.Context) {
+func startWorker(t testing.TB, env *e2eEnv, ctx context.Context) {
 	t.Helper()
 	cfg := worker.Config{
 		DatabaseURL:       env.dbURL,
@@ -169,7 +169,7 @@ func startWorker(t *testing.T, env *e2eEnv, ctx context.Context) {
 }
 
 // provisionMarket creates a registered binary market and funds both users.
-func provisionMarket(t *testing.T, env *e2eEnv, seed uint64) *testchain.CreatedMarket {
+func provisionMarket(t testing.TB, env *e2eEnv, seed uint64) *testchain.CreatedMarket {
 	t.Helper()
 	closeTime := uint64(time.Now().Add(2 * time.Hour).Unix())
 	market, err := env.harness.CreateBinaryMarket(env.actors.AdminKey, seed, closeTime, 500, env.actors.FeeReceiver)
@@ -201,7 +201,7 @@ func provisionMarket(t *testing.T, env *e2eEnv, seed uint64) *testchain.CreatedM
 // waitFor polls a condition with a deadline and fails the test on timeout.
 // Anvil only mines on demand, so each iteration produces a block; without it
 // the confirmation depth would never be reached while the chain idles.
-func waitFor(t *testing.T, env *e2eEnv, timeout time.Duration, label string, condition func() (bool, error)) {
+func waitFor(t testing.TB, env *e2eEnv, timeout time.Duration, label string, condition func() (bool, error)) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
@@ -219,7 +219,7 @@ func waitFor(t *testing.T, env *e2eEnv, timeout time.Duration, label string, con
 }
 
 // latestResult is a small helper reading the latest settlement result row.
-func latestResult(t *testing.T, env *e2eEnv, batchID string) *store.SettlementResultRow {
+func latestResult(t testing.TB, env *e2eEnv, batchID string) *store.SettlementResultRow {
 	t.Helper()
 	result, err := store.LatestSettlementResult(context.Background(), env.db.Pool, batchID)
 	if err != nil {
@@ -379,7 +379,7 @@ func resolveManifestPath() string {
 // settlement should emit — not merely any exchange log: the indexed topics
 // must carry the market condition and both order hashes, and the ABI data
 // must decode to the exact kind, price tick, share count and fee.
-func assertOrderFill(t *testing.T, env *e2eEnv, logs []store.Log, market *testchain.CreatedMarket, pair *SignedPair, txHash string) {
+func assertOrderFill(t testing.TB, env *e2eEnv, logs []store.Log, market *testchain.CreatedMarket, pair *SignedPair, txHash string) {
 	t.Helper()
 	topic0 := strings.ToLower(crypto.Keccak256Hash([]byte("OrderFill(bytes32,bytes32,bytes32,uint8,uint8,uint256,uint256)")).Hex())
 	for _, row := range logs {
@@ -421,7 +421,7 @@ func assertOrderFill(t *testing.T, env *e2eEnv, logs []store.Log, market *testch
 }
 
 // rpcBlockNumber returns the chain head height.
-func rpcBlockNumber(t *testing.T, env *e2eEnv) uint64 {
+func rpcBlockNumber(t testing.TB, env *e2eEnv) uint64 {
 	t.Helper()
 	var hexNumber string
 	if err := env.rpcClient.CallContext(context.Background(), &hexNumber, "eth_blockNumber"); err != nil {
@@ -435,7 +435,7 @@ func rpcBlockNumber(t *testing.T, env *e2eEnv) uint64 {
 }
 
 // rpcTxBlock returns the block number a transaction was mined in, or zero.
-func rpcTxBlock(t *testing.T, env *e2eEnv, txHash string) uint64 {
+func rpcTxBlock(t testing.TB, env *e2eEnv, txHash string) uint64 {
 	t.Helper()
 	var result struct {
 		BlockNumber string `json:"blockNumber"`
@@ -454,7 +454,7 @@ func rpcTxBlock(t *testing.T, env *e2eEnv, txHash string) uint64 {
 }
 
 // resultHistory reads the full append-only revision chain for one batch.
-func resultHistory(t *testing.T, env *e2eEnv, batchID string) []store.SettlementResultRow {
+func resultHistory(t testing.TB, env *e2eEnv, batchID string) []store.SettlementResultRow {
 	t.Helper()
 	rows, err := env.db.Pool.Query(context.Background(),
 		`SELECT batch_id, revision, status, COALESCE(tx_hash, ''), COALESCE(block_hash, ''), COALESCE(reason, '')

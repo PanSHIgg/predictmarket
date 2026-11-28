@@ -4,7 +4,7 @@ SHELL := /bin/bash
 # Prefer the gitignored machine-specific compose file when present.
 COMPOSE := docker compose -f $(shell [ -f compose.local.yaml ] && echo compose.local.yaml || echo compose.yaml)
 
-.PHONY: install check contracts-install contracts-test contracts-abi contracts-smoke api worker indexer web anvil anvil-up anvil-stop db-up db-stop
+.PHONY: install check contracts-install contracts-test contracts-abi contracts-smoke api worker indexer web anvil anvil-up anvil-stop db-up db-stop stack-up stack-down bench-backend
 
 install: contracts-install
 	cd apps/web && pnpm install --frozen-lockfile
@@ -54,3 +54,12 @@ db-up:
 
 db-stop:
 	$(COMPOSE) stop postgres
+
+stack-up:
+	$(COMPOSE) up -d --build
+
+stack-down:
+	$(COMPOSE) down
+
+bench-backend:
+	bash scripts/bench-backend.sh

@@ -102,6 +102,7 @@ func (s *Server) Handler() http.Handler {
 		return nil
 	})
 	route("GET /readyz", s.ready)
+	route("GET /v1/chain", s.chainInfo)
 	route("GET /v1/events", s.listEvents)
 	route("GET /v1/events/{eventId}", s.getEvent)
 	route("GET /v1/markets/{marketId}", s.getMarket)

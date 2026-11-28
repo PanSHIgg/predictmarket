@@ -36,6 +36,13 @@ export interface Market {
   feeRateBps: number;
   feeReceiver: string;
   signingDomain: SigningDomain;
+  ctf?: string;
+  tradeCollateral?: string;
+  positionCollateral?: string;
+  negRiskAdapter?: string;
+  negRiskOperator?: string;
+  umaCtfAdapter?: string;
+  oracleQuestionId?: string;
   /** Mid/last YES price in ticks when the backend can quote it; absent before any trading. */
   yesPriceTick?: number;
   resolution?: Resolution;
@@ -50,8 +57,12 @@ export interface MarketEvent {
   status: EventStatus;
   closesAt: string;
   markets: Market[];
+  adapterMarketId?: string;
+  totalOutcomes?: number;
   /** NegRisk resolution progress: how many outcome reports are in. */
   reportedOutcomes?: number;
+  reportedWinners?: number;
+  finalizableAt?: string;
   /** Index of the confirmed winning outcome once finalized. */
   winningOutcomeIndex?: number;
 }
@@ -59,6 +70,16 @@ export interface MarketEvent {
 export interface EventsPage {
   events: MarketEvent[];
   nextCursor?: string;
+}
+
+export interface ChainInfo {
+  chainId: number;
+  confirmedBlock: string;
+  confirmedHash: string;
+  confirmedTime: string;
+  mockUsd: string;
+  optimisticOracle: string;
+  voting: string;
 }
 
 export interface BookLevel {
@@ -164,8 +185,26 @@ export interface WalletInfo {
   account: string;
   deployed: boolean;
   nonce: string;
+  signingDomain: SigningDomain;
   sponsorshipAvailable: boolean;
   relayers: string[];
+}
+
+export interface RelayCall {
+  account: string;
+  target: string;
+  data: string;
+  nonce: string;
+  deadline: string;
+  relayer: string;
+  signature: string;
+}
+
+export interface RelayResult {
+  requestId: string;
+  status: "QUEUED" | "SUBMITTED" | "CONFIRMED" | "FAILED";
+  txHash?: string;
+  reason?: string;
 }
 
 export interface AuthChallenge {
@@ -211,4 +250,6 @@ export interface Resolution {
   /** Confirmed payout weights, not cash amounts. */
   yesPayout?: string;
   noPayout?: string;
+  denominator?: string;
+  paused?: boolean;
 }

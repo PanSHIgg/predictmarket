@@ -15,15 +15,15 @@ import { Button, Spinner } from "./ui";
  */
 export function MarketOrders({ marketId }: { marketId: string }) {
   const api = getApiClient();
-  const { status } = useWallet();
+  const { status, address } = useWallet();
   const queryClient = useQueryClient();
   const signedIn = status === "signed-in";
 
-  const { data: orders } = useQuery({
-    queryKey: ["orders", marketId],
+  const { data: orders, isLoading, isError, refetch } = useQuery({
+    queryKey: ["orders", address, marketId],
     queryFn: () => api.listOrders({ marketId }),
     enabled: signedIn,
-    refetchInterval: 4000,
+    refetchInterval: 30_000,
   });
 
   const cancel = useMutation({
@@ -35,7 +35,8 @@ export function MarketOrders({ marketId }: { marketId: string }) {
             ? "Shares already in settlement cannot be cancelled — they will confirm or fail on-chain."
             : undefined,
       });
-      queryClient.invalidateQueries({ queryKey: ["orders"] });
+      void queryClient.invalidateQueries({ queryKey: ["orders", address] });
+      void queryClient.invalidateQueries({ queryKey: ["positions", address] });
     },
     onError: (e) => toast.error("Cancel failed", { description: e instanceof Error ? e.message : undefined }),
   });
@@ -45,11 +46,17 @@ export function MarketOrders({ marketId }: { marketId: string }) {
   const closed = orders?.filter((o) => o.openState !== "OPEN") ?? [];
 
   return (
-    <section className="overflow-hidden rounded-xl border border-line bg-raised">
+    <section className="overflow-x-auto rounded-xl border border-line bg-raised">
       <header className="border-b border-line px-4 py-2.5">
         <h2 className="text-[13px] font-medium text-ink-2">Your orders in this market</h2>
       </header>
-      {open.length === 0 && closed.length === 0 ? (
+      {isLoading ? (
+        <div className="px-4 py-8 text-center text-xs text-ink-2">Loading orders...</div>
+      ) : isError ? (
+        <div role="status" className="px-4 py-8 text-center text-xs text-ink-2">
+          Orders could not load. <button className="underline" onClick={() => void refetch()}>Retry</button>
+        </div>
+      ) : open.length === 0 && closed.length === 0 ? (
         <div className="px-4 py-8 text-center text-xs text-ink-3">No orders yet — your resting and filled orders appear here</div>
       ) : (
         <table className="w-full text-[13px]">
@@ -57,7 +64,7 @@ export function MarketOrders({ marketId }: { marketId: string }) {
             <tr className="tnum border-b border-line text-left text-[11px] text-ink-3">
               <th className="px-4 py-2 font-medium">Order</th>
               <th className="py-2 font-medium">Side</th>
-              <th className="py-2 text-right font-medium">Price</th>
+              <th className="py-2 text-right font-medium">YES price</th>
               <th className="py-2 text-right font-medium">Resting</th>
               <th className="py-2 text-right font-medium">In settlement</th>
               <th className="py-2 text-right font-medium">Confirmed</th>

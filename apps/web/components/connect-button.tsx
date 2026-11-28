@@ -2,7 +2,8 @@
 
 import { useEffect, useRef, useState } from "react";
 import { ChevronDown, Copy, FlaskConical, LogOut, Wallet } from "lucide-react";
-import { TEST_ACCOUNTS, useWallet } from "@/lib/wallet";
+import { TEST_ACCOUNTS, testAccountsEnabled, useWallet } from "@/lib/wallet";
+import { isMockMode } from "@/lib/client";
 import { shortAddress } from "@/lib/format";
 import { Button, Spinner } from "./ui";
 
@@ -12,9 +13,15 @@ import { Button, Spinner } from "./ui";
  * Popovers scale from their trigger, never center.
  */
 export function ConnectButton() {
-  const { status, address, error, testAccountLabel, connect, connectTestAccount, disconnect } = useWallet();
-  const [open, setOpen] = useState<"account" | "test" | null>(null);
-  const [copied, setCopied] = useState(false);
+  const { status, address, error, canSign, testAccountLabel, connect, connectTestAccount, disconnect,
+    sponsored, walletInfo, setFundingMode } = useWallet();
+  const [open, setOpen] = useState<"account" | "connect" | null>(null);
+  const [copied, setCopied] = useState<"owner" | "trading" | null>(null);
+  const copy = async (value: string, kind: "owner" | "trading") => {
+    await navigator.clipboard.writeText(value);
+    setCopied(kind);
+    setTimeout(() => setCopied(null), 1200);
+  };
   const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -22,12 +29,16 @@ export function ConnectButton() {
     const onDown = (e: MouseEvent) => {
       if (ref.current && !ref.current.contains(e.target as Node)) setOpen(null);
     };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(null); };
     document.addEventListener("mousedown", onDown);
-    return () => document.removeEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
   }, [open]);
 
-  const busy = status === "connecting" || status === "signing-in";
-  const hasInjected = status !== "no-injected";
+  const busy = status === "connecting" || status === "signing-in" || status === "restoring";
 
   if (status !== "signed-in" || !address) {
     return (
@@ -37,34 +48,22 @@ export function ConnectButton() {
             {error}
           </span>
         )}
-        {hasInjected && (
-          <Button size="sm" onClick={connect} disabled={busy}>
-            {busy ? <Spinner /> : <Wallet size={14} />}
-            {status === "signing-in" ? "Sign in…" : status === "connecting" ? "Connecting…" : "Connect wallet"}
-          </Button>
-        )}
-        <button
-          onClick={() => setOpen(open === "test" ? null : "test")}
-          disabled={busy}
-          aria-expanded={open === "test"}
-          className={`pressable flex h-8 items-center gap-1.5 rounded-md border px-3 text-[13px] font-medium ${
-            hasInjected
-              ? "border-line bg-transparent text-ink-2 hover:bg-hover hover:text-ink"
-              : "border-accent/40 bg-accent text-white hover:bg-accent-hover"
-          }`}
-        >
-          {busy && !hasInjected ? <Spinner /> : <FlaskConical size={13} />}
-          <span className={hasInjected ? "sr-only sm:not-sr-only" : undefined}>Test account</span>
-          <ChevronDown size={12} className={`transition-transform duration-150 ${open === "test" ? "rotate-180" : ""}`} />
-        </button>
-        {open === "test" && (
+        <Button size="sm" className="min-h-10" disabled={busy} aria-expanded={testAccountsEnabled ? open === "connect" : undefined}
+          onClick={() => testAccountsEnabled ? setOpen(open === "connect" ? null : "connect") : void connect()}>
+          {busy ? <Spinner /> : <Wallet size={14} />}
+          {busy ? "Connecting..." : "Connect wallet"}
+          {testAccountsEnabled && <ChevronDown size={12} aria-hidden />}
+        </Button>
+        {open === "connect" && (
           <div
             className="absolute top-full right-0 z-50 mt-2 w-60 origin-top-right rounded-xl border border-line bg-overlay p-1.5 shadow-2xl shadow-black/50"
             style={{ animation: "rise 160ms var(--ease-out-strong)" }}
           >
-            <div className="px-2.5 pt-1.5 pb-2 text-[11px] leading-snug text-ink-3">
-              Local Anvil keys — disposable chain, no real funds
-            </div>
+            <button type="button" className="pressable hoverable flex min-h-10 w-full items-center gap-2 rounded-lg px-2.5 text-left text-sm text-ink"
+              onClick={() => { setOpen(null); void connect(); }}>
+              <Wallet size={14} aria-hidden /> Browser wallet
+            </button>
+            <div className="mt-1 border-t border-line px-2.5 pt-2 pb-1 text-[11px] text-ink-2">Local test wallets</div>
             {TEST_ACCOUNTS.map((a, i) => (
               <button
                 key={a.address}
@@ -72,7 +71,7 @@ export function ConnectButton() {
                   setOpen(null);
                   connectTestAccount(i);
                 }}
-                className="pressable hoverable flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left"
+                className="pressable hoverable flex min-h-10 w-full items-center justify-between rounded-lg px-2.5 text-left"
               >
                 <span className="text-[13px] font-medium text-ink">{a.label}</span>
                 <span className="tnum text-xs text-ink-3">{shortAddress(a.address)}</span>
@@ -88,7 +87,8 @@ export function ConnectButton() {
     <div ref={ref} className="relative">
       <button
         onClick={() => setOpen(open === "account" ? null : "account")}
-        className="pressable hoverable flex h-8 items-center gap-2 rounded-full border border-line bg-overlay px-3 text-[13px]"
+        aria-expanded={open === "account"}
+        className="pressable hoverable flex h-10 items-center gap-2 rounded-full border border-line bg-overlay px-3 text-[13px]"
       >
         <span className="h-1.5 w-1.5 rounded-full bg-yes" />
         {testAccountLabel && (
@@ -97,7 +97,7 @@ export function ConnectButton() {
             {testAccountLabel}
           </span>
         )}
-        <span className="tnum">{shortAddress(address)}</span>
+        <span className={testAccountLabel ? "tnum hidden sm:inline" : "tnum"}>{shortAddress(address)}</span>
       </button>
       {open === "account" && (
         <div
@@ -109,28 +109,51 @@ export function ConnectButton() {
             <span className="tnum text-sm text-ink">{shortAddress(address)}</span>
             <button
               className="pressable hoverable rounded-md p-1.5 text-ink-2"
-              onClick={() => {
-                navigator.clipboard.writeText(address);
-                setCopied(true);
-                setTimeout(() => setCopied(false), 1200);
-              }}
+              onClick={() => void copy(address, "owner")}
               title="Copy address"
             >
-              <Copy size={13} className={copied ? "text-yes" : undefined} />
+              <Copy size={13} className={copied === "owner" ? "text-yes" : undefined} />
             </button>
           </div>
+          {!canSign && <p className="mb-2 text-xs text-ink-2">Read-only session. Reconnect your wallet to sign orders.</p>}
+          {!isMockMode() && (
+            <div className="mb-3 space-y-2 border-y border-line py-3">
+              <fieldset>
+                <legend className="mb-2 text-xs font-medium text-ink-2">Execution mode</legend>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <Button size="sm" variant={sponsored ? "primary" : "outline"} aria-pressed={sponsored}
+                    onClick={() => setFundingMode("sponsored")}>Sponsored</Button>
+                  <Button size="sm" variant={sponsored ? "outline" : "primary"} aria-pressed={!sponsored}
+                    onClick={() => setFundingMode("direct")}>Direct</Button>
+                </div>
+              </fieldset>
+              <p className="text-xs text-ink-2">
+                {sponsored ? "The relayer pays gas. Trading uses a separate account you control." : "Direct contract transactions spend ETH from your connected wallet."}
+              </p>
+              {sponsored && walletInfo && (
+                <button type="button" title={walletInfo.account} aria-label="Copy trading wallet address"
+                  className="hoverable flex min-h-9 w-full items-center justify-between gap-2 rounded-md px-2 text-xs text-ink-2"
+                  onClick={() => void copy(walletInfo.account, "trading")}>
+                  <span>Trading wallet <span className="tnum">{shortAddress(walletInfo.account)}</span></span>
+                  <Copy size={13} className={copied === "trading" ? "text-yes" : undefined} />
+                </button>
+              )}
+            </div>
+          )}
           <Button
             variant="outline"
             size="sm"
             className="w-full"
             onClick={() => {
-              setOpen(null);
-              disconnect();
+              void disconnect().then((signedOut) => {
+                if (signedOut) setOpen(null);
+              });
             }}
           >
             <LogOut size={13} />
             Disconnect
           </Button>
+          {error && <p role="alert" className="mt-2 text-xs text-no">{error}</p>}
         </div>
       )}
     </div>

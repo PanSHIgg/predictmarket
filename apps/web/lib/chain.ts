@@ -1,4 +1,4 @@
-import { defineChain } from "viem";
+import { createPublicClient, defineChain, http } from "viem";
 
 /**
  * Chain configuration is environment-driven, never hardcoded per call site.
@@ -21,3 +21,17 @@ export const chain = defineChain({
   rpcUrls: { default: { http: [chainRpcUrl] } },
   testnet: true,
 });
+
+export const chainClient = createPublicClient({ chain, transport: http(chainRpcUrl) });
+
+function loopback(value: string) {
+  try {
+    return ["localhost", "127.0.0.1", "[::1]"].includes(new URL(value).hostname);
+  } catch {
+    return false;
+  }
+}
+
+export const isLocalChain = chain.id === 31337 &&
+  loopback(chainRpcUrl) &&
+  loopback(process.env.NEXT_PUBLIC_API_BASE ?? "http://127.0.0.1:8080");

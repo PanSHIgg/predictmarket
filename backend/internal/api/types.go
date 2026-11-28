@@ -19,6 +19,7 @@ type market struct {
 	Kind               string        `json:"kind"`
 	ConditionID        string        `json:"conditionId"`
 	QuestionID         string        `json:"questionId"`
+	OracleQuestionID   string        `json:"oracleQuestionId"`
 	YesTokenID         string        `json:"yesTokenId"`
 	NoTokenID          string        `json:"noTokenId"`
 	OutcomeIndex       uint8         `json:"outcomeIndex"`
@@ -34,23 +35,27 @@ type market struct {
 	TradeCollateral    string        `json:"tradeCollateral"`
 	PositionCollateral string        `json:"positionCollateral"`
 	NegRiskAdapter     string        `json:"negRiskAdapter,omitempty"`
+	NegRiskOperator    string        `json:"negRiskOperator,omitempty"`
+	UmaCtfAdapter      string        `json:"umaCtfAdapter"`
 	Resolution         resolution    `json:"resolution"`
 }
 
 type event struct {
-	EventID             string    `json:"eventId"`
-	Kind                string    `json:"kind"`
-	Title               string    `json:"title"`
-	Rules               string    `json:"rules"`
-	RulesHash           string    `json:"rulesHash"`
-	ResolutionSource    string    `json:"resolutionSource"`
-	Status              string    `json:"status"`
-	ClosesAt            time.Time `json:"closesAt"`
-	Markets             []market  `json:"markets"`
-	AdapterMarketID     string    `json:"adapterMarketId,omitempty"`
-	TotalOutcomes       uint8     `json:"totalOutcomes,omitempty"`
-	ReportedOutcomes    *int      `json:"reportedOutcomes,omitempty"`
-	WinningOutcomeIndex *uint8    `json:"winningOutcomeIndex,omitempty"`
+	EventID             string     `json:"eventId"`
+	Kind                string     `json:"kind"`
+	Title               string     `json:"title"`
+	Rules               string     `json:"rules"`
+	RulesHash           string     `json:"rulesHash"`
+	ResolutionSource    string     `json:"resolutionSource"`
+	Status              string     `json:"status"`
+	ClosesAt            time.Time  `json:"closesAt"`
+	Markets             []market   `json:"markets"`
+	AdapterMarketID     string     `json:"adapterMarketId,omitempty"`
+	TotalOutcomes       uint8      `json:"totalOutcomes,omitempty"`
+	ReportedOutcomes    *int       `json:"reportedOutcomes,omitempty"`
+	ReportedWinners     *int       `json:"reportedWinners,omitempty"`
+	FinalizableAt       *time.Time `json:"finalizableAt,omitempty"`
+	WinningOutcomeIndex *uint8     `json:"winningOutcomeIndex,omitempty"`
 }
 
 type resolution struct {
@@ -61,6 +66,7 @@ type resolution struct {
 	YesPayout       string     `json:"yesPayout,omitempty"`
 	NoPayout        string     `json:"noPayout,omitempty"`
 	Denominator     string     `json:"denominator,omitempty"`
+	Paused          bool       `json:"paused,omitempty"`
 }
 
 type level struct {

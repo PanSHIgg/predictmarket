@@ -1,0 +1,9 @@
+.git
+.local
+apps
+backend
+contracts/broadcast
+contracts/cache
+contracts/lib
+contracts/out
+contracts/test

@@ -20,6 +20,7 @@ HttpOnly and HTTPS deployments use Secure cookies.
 
 | Endpoint | Behavior |
 | --- | --- |
+| `GET /v1/chain` | Chain ID, confirmed block number/hash, API view time and MockUSD, OO V2 and DVM addresses for local wallet actions. |
 | `GET /v1/events`, `GET /v1/events/{eventId}` | Confirmed catalog and resolution view. List accepts `kind`, `status`, `limit` and `cursor`; returns `events` and optional `nextCursor`. |
 | `GET /v1/markets/{marketId}` | Child market, contracts, fee, YES/NO token IDs, close time, EIP-712 domain and resolution. |
 | `GET /v1/books/{conditionId}` | Full YES-coordinate snapshot with `bookSeq`, `bids` high-to-low and `asks` low-to-high. |
@@ -84,6 +85,17 @@ There is no public market creation, operator, or payout write endpoint. A fork
 that removes a receipt **after** the configured finality depth is outside the
 current Worker/API terminal recovery model. Use disposable local services and
 never send live funds.
+
+To add a market, the configured market admin calls
+`BinaryMarketRegistry.createMarket` or `FixedEventRegistry.createEvent`, then
+calls `registerMarket` on that profile's exchange for each question. The Indexer
+publishes the confirmed registrations automatically. The frontend has no public
+market setup page or creation endpoint, and the API does not hold an admin signer.
+
+The web app defaults to this sponsored smart account for funding and settlement.
+Local test collateral can be transferred to the deterministic account before
+deployment. The allowlist does not include oracle methods or arbitrary transfers;
+the app never substitutes an EOA transaction when sponsorship fails.
 
 Run the API integration test with an isolated PostgreSQL and an Anvil with the
 project's contracts deployed:

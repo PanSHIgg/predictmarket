@@ -61,7 +61,7 @@ function StatusBadge({ status }: { status: MarketEvent["status"] }) {
 
 function BinaryProbability({ yesTick }: { yesTick?: number }) {
   if (yesTick === undefined) {
-    return <div className="text-xs text-ink-3">No quotes yet — be the first maker</div>;
+    return <div className="text-xs text-ink-2">Open the order book to see live prices.</div>;
   }
   const yes = yesTick;
   const no = 100 - yesTick;
@@ -92,14 +92,14 @@ function OutcomeRows({ event }: { event: MarketEvent }) {
   return (
     <div className="flex flex-col gap-2">
       {shown.map((m) => {
-        const pct = m.yesPriceTick ?? 0;
+        const pct = m.yesPriceTick;
         return (
           <div key={m.marketId} className="flex items-center gap-2.5">
             <span className="w-20 truncate text-xs text-ink-2">{m.outcomeLabel}</span>
             <div className="h-1 flex-1 overflow-hidden rounded-full bg-overlay">
-              <div className="h-full rounded-full bg-yes/70" style={{ width: `${pct}%` }} />
+              {pct !== undefined && <div className="h-full rounded-full bg-yes/70" style={{ width: `${pct}%` }} />}
             </div>
-            <span className="tnum w-9 text-right text-xs text-ink">{formatProb(pct)}</span>
+            <span className="tnum w-9 text-right text-xs text-ink">{pct === undefined ? "-" : formatProb(pct)}</span>
           </div>
         );
       })}

@@ -4,7 +4,8 @@ import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Minus, Plus } from "lucide-react";
 import { toast } from "sonner";
-import { getApiClient } from "@/lib/client";
+import { getApiClient, isMockMode } from "@/lib/client";
+import { actionError, approveCollateral, approvePositions, contractAddress } from "@/lib/chain-actions";
 import { quoteBuy, quoteSell, shareUnits as toShareUnits, unitsToShares } from "@/lib/fees";
 import { formatShares, formatUsd } from "@/lib/format";
 import { buildOrder } from "@/lib/order-signing";
@@ -41,14 +42,14 @@ export function TradePanel({
   const [side, setSide] = useState<Side>(SIDE_BUY);
   const [buyDollarsInput, setBuyDollarsInput] = useState("10");
   const [sellSharesInput, setSellSharesInput] = useState("10");
-  const { status, address, signOrder, connect } = useWallet();
+  const { status, address, fundingAddress, sponsored, canSign, signOrder, sendCall, connect } = useWallet();
   const queryClient = useQueryClient();
   const api = getApiClient();
   const signedIn = status === "signed-in";
   const buying = side === SIDE_BUY;
 
   const { data: accounts } = useQuery({
-    queryKey: ["positions"],
+    queryKey: ["positions", address],
     queryFn: () => api.positions(),
     enabled: signedIn,
   });
@@ -57,15 +58,13 @@ export function TradePanel({
   // soft-reserved portion of open orders. undefined until positions load.
   const availableSellUnits = useMemo(() => {
     if (!accounts) return undefined;
-    for (const account of accounts) {
-      const position = account.positions.find((p) => p.marketId === market.marketId);
-      if (!position) continue;
-      const owned = BigInt(outcome === "YES" ? position.yesShares : position.noShares);
-      const reserved = BigInt(outcome === "YES" ? position.reservedYesShares : position.reservedNoShares);
-      return owned - reserved;
-    }
-    return 0n;
-  }, [accounts, market.marketId, outcome]);
+    const account = accounts.find((a) => a.account.toLowerCase() === fundingAddress?.toLowerCase());
+    const position = account?.positions.find((p) => p.marketId === market.marketId);
+    if (!position) return 0n;
+    const owned = BigInt(outcome === "YES" ? position.yesShares : position.noShares);
+    const reserved = BigInt(outcome === "YES" ? position.reservedYesShares : position.reservedNoShares);
+    return owned > reserved ? owned - reserved : 0n;
+  }, [accounts, fundingAddress, market.marketId, outcome]);
 
   /**
    * Buy derivation: dollars → shares. The quote per share is tick/100 dollars,
@@ -113,8 +112,23 @@ export function TradePanel({
 
   const place = useMutation({
     mutationFn: async () => {
-      if (!address) throw new Error("wallet not connected");
-      const order = buildOrder({ market, outcome, side, shares, tokenTick: priceTick, maker: address });
+      if (!fundingAddress) throw new Error("The funding account is still loading");
+      const order = buildOrder({ market, outcome, side, shares, tokenTick: priceTick, maker: fundingAddress });
+      if (!isMockMode()) {
+        const owner = contractAddress(fundingAddress);
+        const exchange = contractAddress(market.signingDomain.verifyingContract);
+        if (buying) {
+          const account = accounts?.find((a) => a.account.toLowerCase() === owner.toLowerCase());
+          if (!account || !breakdown) throw new Error("Wallet balance is still loading");
+          const reserved = BigInt(account.reservedCollateral);
+          if (breakdown.maxCost + reserved > BigInt(account.collateral)) {
+            throw new Error(`Not enough available MockUSD in your ${sponsored ? "trading wallet" : "connected wallet"}`);
+          }
+          await approveCollateral(sendCall, owner, contractAddress(market.tradeCollateral), exchange, breakdown.maxCost + reserved);
+        } else {
+          await approvePositions(sendCall, owner, contractAddress(market.ctf), exchange);
+        }
+      }
       const signature = await signOrder(order, market.signingDomain);
       return api.placeOrder({ marketId: market.marketId, timeInForce: "GTC", order, signature });
     },
@@ -126,12 +140,11 @@ export function TradePanel({
             ? "Execution continues in the background; watch Portfolio for confirmation."
             : "It will rest at your limit price until close or cancellation.",
       });
-      queryClient.invalidateQueries({ queryKey: ["orders"] });
-      queryClient.invalidateQueries({ queryKey: ["positions"] });
-      queryClient.invalidateQueries({ queryKey: ["book"] });
+      void queryClient.invalidateQueries({ queryKey: ["orders", address] });
+      void queryClient.invalidateQueries({ queryKey: ["positions", address] });
     },
     onError: (e) => {
-      toast.error("Order rejected", { description: e instanceof Error ? e.message : "unknown error" });
+      toast.error("Order rejected", { description: actionError(e) });
     },
   });
 
@@ -292,26 +305,26 @@ export function TradePanel({
         )}
       </dl>
 
-      {signedIn ? (
+      {signedIn && canSign ? (
         <Button
           variant={outcome === "YES" ? "yes" : "no"}
           size="lg"
           className="w-full"
-          disabled={!valid || place.isPending}
+          disabled={!valid || place.isPending || !fundingAddress}
           onClick={() => place.mutate()}
         >
           {place.isPending ? <Spinner /> : null}
           {market.status !== "OPEN" ? "Market closed" : place.isPending ? "Sign & submit…" : ctaLabel}
         </Button>
       ) : (
-        <Button size="lg" className="w-full" onClick={connect}>
+        <Button size="lg" className="w-full" onClick={connect} disabled={status === "restoring" || status === "signing-in" || status === "connecting"}>
           Connect wallet to trade
         </Button>
       )}
       <p className="mt-2.5 text-center text-[11px] leading-relaxed text-ink-3">
-        GTC · rests until market close · signed with your wallet,
-        <br />
-        settled on-chain — never custodied
+        {isMockMode() ? "GTC orders rest until market close." : sponsored
+          ? "Trading wallet. The relayer pays gas for approvals; you only sign."
+          : "Direct wallet. An approval transaction, if needed, costs ETH."}
       </p>
     </section>
   );

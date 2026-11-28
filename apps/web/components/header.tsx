@@ -4,11 +4,11 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { isMockMode } from "@/lib/client";
 import { ConnectButton } from "./connect-button";
+import { WalletFunds } from "./wallet-funds";
 
 const destinations = [
   { href: "/", label: "Markets" },
   { href: "/portfolio", label: "Portfolio" },
-  { href: "/market-setup", label: "Market setup" },
 ];
 
 export function Header() {
@@ -37,10 +37,11 @@ export function Header() {
             );
           })}
         </nav>
-        <div className="flex items-center gap-3">
+        <div className="ml-auto flex min-h-12 items-center gap-2 sm:gap-3">
           {isMockMode() && (
             <span className="tnum hidden text-[10px] tracking-wider text-warn uppercase lg:inline">Demo mode</span>
           )}
+          <WalletFunds />
           <ConnectButton />
         </div>
       </div>

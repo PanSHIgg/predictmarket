@@ -256,6 +256,9 @@ function eventView(event: MarketEvent): MarketEvent {
 }
 
 export class MockApiClient implements ApiClient {
+  async chainInfo() {
+    return null;
+  }
   async listEvents(filter?: { kind?: string; status?: string }): Promise<EventsPage> {
     await latency();
     let events = MOCK_EVENTS.map(eventView);
@@ -485,21 +488,34 @@ export class MockApiClient implements ApiClient {
 
   async walletInfo(): Promise<WalletInfo> {
     requireSession();
+    const account = "0x" + "ab12".repeat(10);
     return {
       owner: state.sessionWallet!,
-      account: "0x" + "ab12".repeat(10),
+      account,
       deployed: false,
       nonce: "0",
-      sponsorshipAvailable: true,
-      relayers: ["0x0000000000000000000000000000000000004052"],
+      signingDomain: { name: "PredictMarket Smart Account", version: "1", chainId: 31337, verifyingContract: account },
+      sponsorshipAvailable: false,
+      relayers: [],
     };
   }
 
-  subscribeBook(conditionId: string, onDelta: (delta: BookDelta) => void): () => void {
+  async relayDeploy(): Promise<never> {
+    throw new Error("Sponsorship is unavailable in demo mode");
+  }
+  async relayCall(): Promise<never> {
+    throw new Error("Sponsorship is unavailable in demo mode");
+  }
+  async relayStatus(): Promise<never> {
+    throw new Error("Sponsorship is unavailable in demo mode");
+  }
+
+  subscribeBook(conditionId: string, { onDelta, onReady }: import("./api").BookStream): () => void {
     const m = MOCK_EVENTS.flatMap((e) => e.markets).find((x) => x.conditionId === conditionId);
     if (!m) return () => {};
     const s = bookStateFor(m);
     s.subs.add(onDelta);
+    onReady();
     if (!s.timer) {
       s.timer = setInterval(() => randomWalk(s), 1600 + Math.random() * 1200);
     }
@@ -512,8 +528,9 @@ export class MockApiClient implements ApiClient {
     };
   }
 
-  subscribeUser(onEvent: (ev: { kind: "order.updated" | "fill.updated"; revision: string }) => void): () => void {
-    state.userSubs.add(onEvent);
-    return () => state.userSubs.delete(onEvent);
+  subscribeUser({ onUpdate, onReady }: import("./api").UserStream): () => void {
+    state.userSubs.add(onUpdate);
+    onReady();
+    return () => state.userSubs.delete(onUpdate);
   }
 }
