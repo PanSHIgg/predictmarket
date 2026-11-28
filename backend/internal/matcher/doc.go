@@ -35,9 +35,8 @@
 // canceled nor expired at the resolution time. Shares are always int64 minimal
 // units and positive order sizes are aligned to SizeStep. Batch restores are
 // also required to be SizeStep-aligned so the invariant is preserved for every
-// possible writer decision. Level depth aggregates use saturating arithmetic:
-// exact in every realistic range, and never wrapping negative to hide
-// liquidity (§13.4). After saturation the aggregate can no longer return to
-// the exact sum, so displayed depth is approximate in that regime; matching
-// correctness is unaffected because the scan walks real queue nodes.
+// possible writer decision. Level depth aggregates are exact accounting
+// counters rather than saturating display values. Matchability is derived from
+// the active-order queue rather than those counters, so aggregate bookkeeping
+// can never hide liquidity that is actually present.
 package matcher

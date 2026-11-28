@@ -294,9 +294,9 @@ func RestoreSnapshot(snapshot Snapshot) (*Engine, error) {
 				previousAcceptedSeq = o.acceptedSeq
 				o.element = lvl.queue.PushBack(o)
 				queued[hash] = true
-				lvl.unmatched = saturatingAdd(lvl.unmatched, o.unmatched)
+				lvl.unmatched += o.unmatched
 				if isActiveOrder(o) {
-					lvl.activeUnmatched = saturatingAdd(lvl.activeUnmatched, o.unmatched)
+					lvl.activeUnmatched += o.unmatched
 					o.activeElement = lvl.activeQueue.PushBack(o)
 				}
 				heap.Push(&book.expiry, expiryEntry{deadline: o.deadlineUnix, order: o})

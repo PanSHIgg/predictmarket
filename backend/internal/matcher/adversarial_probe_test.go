@@ -2,7 +2,6 @@ package matcher
 
 import (
 	"fmt"
-	"math"
 	"math/rand"
 	"reflect"
 	"sort"
@@ -309,12 +308,11 @@ func TestProbeExpiredPlaceholderPositiveRestoreRejected(t *testing.T) {
 	}
 }
 
-// TestProbeAggregateDepthOverflow verifies §13.4 saturation rather than
-// wrap-around. The first 9223 maximal orders push the level beyond int64 range;
-// after they expire, the 9224th order—added only after the overflow boundary—
-// must still be visible to matching instead of being hidden by a negative
-// active-depth aggregate.
-func TestProbeAggregateDepthOverflow(t *testing.T) {
+// TestProbeAggregateDepthExactAfterLargeExpiry keeps the old overflow-boundary
+// fixture but asserts the replacement behavior: once the short-lived maximal
+// orders expire, exact incremental accounting must reconstruct the surviving
+// order's full depth instead of preserving a saturated approximation.
+func TestProbeAggregateDepthExactAfterLargeExpiry(t *testing.T) {
 	h := newTestHarness(t)
 	shortDeadline := h.at + 1
 	for i := 0; i < 9224; i++ {
@@ -327,23 +325,123 @@ func TestProbeAggregateDepthOverflow(t *testing.T) {
 		requireAccepted(t, h.place(testCondition, p))
 	}
 	level := h.e.books[testCondition].level(ASK, 50)
-	if level.unmatched != math.MaxInt64 || level.activeUnmatched != math.MaxInt64 {
-		t.Fatalf("level aggregates did not saturate at MaxInt64: unmatched=%d active=%d", level.unmatched, level.activeUnmatched)
-	}
 
 	h.advance(1)
 	expired := h.expire(testCondition)
 	requireAccepted(t, expired)
-	if level.unmatched <= 0 || level.activeUnmatched <= 0 {
-		t.Fatalf("post-expiry saturated aggregates hid the surviving level: unmatched=%d active=%d", level.unmatched, level.activeUnmatched)
+	if level.unmatched != MaxOrderShares || level.activeUnmatched != MaxOrderShares {
+		t.Fatalf("post-expiry aggregates are not exact: unmatched=%d active=%d, want %d", level.unmatched, level.activeUnmatched, MaxOrderShares)
 	}
 
 	out := h.place(testCondition, h.order("probe-overflow-taker", YES, protocol.Buy, 50, 1, GTC))
 	requireAccepted(t, out)
 	if len(out.Intents) != 1 || len(out.Intents[0].Fills) != 1 {
-		t.Fatalf("saturated active depth hid valid liquidity; intents=%+v (level unmatched=%d active=%d)", out.Intents, level.unmatched, level.activeUnmatched)
+		t.Fatalf("active queue liquidity was hidden by the aggregate; intents=%+v (level unmatched=%d active=%d)", out.Intents, level.unmatched, level.activeUnmatched)
 	}
 	requireFill(t, out.Intents[0], 0, "probe-depth-9223", units(1), 50, protocol.Complementary)
+}
+
+// TestProbeUncrossTakerOutsideSettledBatchGetsOrderUpdate covers the uncross
+// output contract for a taker that was only a resting order during the batch
+// being resolved. Unlike a PLACE taker, it has not otherwise been touched in
+// this command, so omitting its update leaves writers with stale accounting.
+func TestProbeUncrossTakerOutsideSettledBatchGetsOrderUpdate(t *testing.T) {
+	h := newTestHarness(t)
+	requireAccepted(t, h.place(testCondition, h.order("probe-update-ask", YES, protocol.Sell, 50, 10, GTC)))
+	first := h.place(testCondition, h.order("probe-update-first-buy", YES, protocol.Buy, 60, 1, GTC))
+	requireAccepted(t, first)
+
+	// This bid rests only because the ask is frozen. It is not a participant in
+	// first's batch, but settlement finality later selects it as the uncross taker.
+	requireAccepted(t, h.place(testCondition, h.order("probe-update-resting-buy", YES, protocol.Buy, 60, 5, GTC)))
+	confirmed := h.settle(testCondition, first.Intents[0].BatchID, protocol.Confirmed, nil)
+	requireAccepted(t, confirmed)
+	if len(confirmed.Intents) != 1 {
+		t.Fatalf("uncross intent count %d, want 1: %+v", len(confirmed.Intents), confirmed.Intents)
+	}
+	uncross := confirmed.Intents[0]
+	if uncross.Taker.OrderHash != "probe-update-resting-buy" {
+		t.Fatalf("uncross taker %q, want probe-update-resting-buy", uncross.Taker.OrderHash)
+	}
+	requireFill(t, uncross, 0, "probe-update-ask", units(5), 50, protocol.Complementary)
+
+	// The maker was already covered before the fix. The regression is the new
+	// taker's complete post-uncross custody and freeze state.
+	makerUpdate := updateFor(t, confirmed, "probe-update-ask")
+	if makerUpdate.UnmatchedShares != units(4) || makerUpdate.PendingShares != units(5) || !makerUpdate.Frozen {
+		t.Fatalf("uncross maker update mismatch: %+v", makerUpdate)
+	}
+	takerUpdate := updateFor(t, confirmed, "probe-update-resting-buy")
+	if takerUpdate.UnmatchedShares != 0 || takerUpdate.PendingShares != units(5) || !takerUpdate.Frozen || !takerUpdate.InBook || takerUpdate.Closed {
+		t.Fatalf("uncross taker update mismatch: %+v", takerUpdate)
+	}
+}
+
+// TestProbeDepthSaturationExpiryReplayConsistency drives a level beyond the
+// old saturated int64 display maximum, then expires all maximal liquidity while
+// one small order survives. Internal depth must return to the exact surviving
+// sum, the surviving active-queue order must remain matchable, and restoring a
+// snapshot must not change the next command's output.
+func TestProbeDepthSaturationExpiryReplayConsistency(t *testing.T) {
+	h := newTestHarness(t)
+	requireAccepted(t, h.place(testCondition, h.order("probe-depth-survivor", YES, protocol.Sell, 50, 1, GTC)))
+
+	shortDeadline := h.at + 1
+	const saturatingOrders = 9224
+	for i := 0; i < saturatingOrders; i++ {
+		hash := fmt.Sprintf("probe-depth-hot-%04d", i)
+		p := probeMakeContractConsistentPlace(hash, "", YES, protocol.Sell, 50, MaxOrderShares/SizeStep, shortDeadline, GTC)
+		requireAccepted(t, h.place(testCondition, p))
+	}
+
+	h.advance(1)
+	expired := h.expire(testCondition)
+	requireAccepted(t, expired)
+
+	level := h.e.books[testCondition].level(ASK, 50)
+	exactRemaining := units(1)
+	if level.unmatched != exactRemaining {
+		t.Errorf("post-expiry displayed depth %d, want exact surviving depth %d", level.unmatched, exactRemaining)
+	}
+	if level.activeUnmatched != exactRemaining {
+		t.Errorf("post-expiry active depth %d, want exact surviving depth %d", level.activeUnmatched, exactRemaining)
+	}
+	front := level.activeQueue.Front()
+	if front == nil || front.Value.(*orderState).orderHash != "probe-depth-survivor" {
+		t.Fatalf("active queue lost the surviving order: front=%v", front)
+	}
+
+	snapshot := h.e.Snapshot()
+	restoredEngine, err := RestoreSnapshot(snapshot)
+	if err != nil {
+		t.Fatalf("restore saturated-depth snapshot: %v", err)
+	}
+
+	cmd := h.nextCommand(testCondition, protocol.PlaceCommand)
+	cmd.Place = h.order("probe-depth-replay-taker", YES, protocol.Buy, 50, 1, GTC)
+	liveOut := h.apply(cmd)
+	restoredOut, err := restoredEngine.Apply(cmd)
+	if err != nil {
+		t.Fatalf("restored engine apply replay probe: %v", err)
+	}
+	requireAccepted(t, liveOut)
+	requireAccepted(t, restoredOut)
+
+	matchMaker := func(out Output) string {
+		if len(out.Intents) != 1 || len(out.Intents[0].Fills) != 1 {
+			return ""
+		}
+		return out.Intents[0].Fills[0].Maker.OrderHash
+	}
+	if got := matchMaker(liveOut); got != "probe-depth-survivor" {
+		t.Errorf("live engine did not match the active survivor after depth saturation; maker=%q intents=%+v depth=%s active=%s", got, liveOut.Intents, fmt.Sprint(level.unmatched), fmt.Sprint(level.activeUnmatched))
+	}
+	if got := matchMaker(restoredOut); got != "probe-depth-survivor" {
+		t.Errorf("restored engine did not match the active survivor; maker=%q intents=%+v", got, restoredOut.Intents)
+	}
+	if !reflect.DeepEqual(liveOut, restoredOut) {
+		t.Errorf("live and snapshot-replay outputs differ\nlive:     %#v\nrestored: %#v", liveOut, restoredOut)
+	}
 }
 
 // probeMakeContractConsistentPlace deliberately uses the shared fixture

@@ -3,12 +3,12 @@ package matcher
 import (
 	"container/heap"
 	"container/list"
-	"math"
 )
 
-// priceLevel is one normalized tick's FIFO queue. unmatched is the displayed
-// book depth and includes frozen shares. activeUnmatched excludes frozen
-// orders and lets the matching loop skip levels that cannot provide liquidity.
+// priceLevel is one normalized tick's FIFO queue. unmatched is the exact
+// internal book depth and includes frozen shares. activeUnmatched excludes
+// frozen orders. Both aggregates are accounting indexes only: matchability is
+// determined by activeQueue so an aggregate can never hide real liquidity.
 type priceLevel struct {
 	queue           list.List
 	activeQueue     list.List
@@ -46,25 +46,12 @@ func activeContribution(o *orderState) int64 {
 	return o.unmatched
 }
 
-// saturatingAdd clamps int64 addition instead of wrapping. Level aggregates
-// sum independently admitted orders, so unlike per-order accounting they are
-// not conservation-bounded; wrap-around could turn an aggregate negative and
-// hide an entire price level from the matching loop. Saturating keeps the
-// counter exact in every realistic range and never hides liquidity beyond it
-// (MATCHER_DESIGN.md §13.4).
-func saturatingAdd(a, b int64) int64 {
-	if b > 0 && a > math.MaxInt64-b {
-		return math.MaxInt64
-	}
-	if b < 0 && a < math.MinInt64-b {
-		return math.MinInt64
-	}
-	return a + b
-}
-
 // mutateOrder applies fn to o and incrementally maintains both depth and
 // active-liquidity aggregates at the order's fixed normalized price level. It
-// returns the depth delta, which is what BookDelta tracks.
+// returns the depth delta, which is what BookDelta tracks. Valid writer input
+// is economically bounded, so exact int64 aggregate arithmetic cannot
+// overflow; saturation is deliberately avoided because it loses information
+// that later expirations cannot reconstruct.
 func (b *orderBook) mutateOrder(o *orderState, fn func()) int64 {
 	lvl := b.level(o.normSide, o.normTick)
 	beforeDepth := depthContribution(o)
@@ -74,8 +61,8 @@ func (b *orderBook) mutateOrder(o *orderState, fn func()) int64 {
 	afterDepth := depthContribution(o)
 	afterActive := activeContribution(o)
 	afterIndexed := isActiveOrder(o)
-	lvl.unmatched = saturatingAdd(lvl.unmatched, afterDepth-beforeDepth)
-	lvl.activeUnmatched = saturatingAdd(lvl.activeUnmatched, afterActive-beforeActive)
+	lvl.unmatched += afterDepth - beforeDepth
+	lvl.activeUnmatched += afterActive - beforeActive
 	if beforeIndexed && !afterIndexed {
 		b.removeActive(o)
 	} else if !beforeIndexed && afterIndexed {

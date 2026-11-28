@@ -75,7 +75,7 @@ func collectFills(book *orderBook, taker *orderState) ([]proposedFill, int64) {
 			return
 		}
 		lvl := book.level(side, tick)
-		if lvl.activeUnmatched <= 0 {
+		if lvl.activeQueue.Len() == 0 {
 			return
 		}
 		for element := lvl.activeQueue.Front(); element != nil; element = element.Next() {
@@ -213,6 +213,10 @@ func (e *Engine) commitBatch(cmd Command, book *orderBook, taker *orderState, fi
 		})
 	}
 	participants[taker.orderHash] = takerMatched
+	// PLACE already touches a newly accepted taker, but an uncross taker is a
+	// resting order that may not belong to the batch being resolved. Register it
+	// here so writers receive its post-uncross custody and freeze state.
+	ctx.touchOrder(taker)
 
 	batchID := ctx.nextBatchID(cmd.Seq)
 	e.batches[batchID] = &batchState{
