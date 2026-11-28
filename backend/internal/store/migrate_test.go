@@ -37,6 +37,7 @@ func TestMigrateAppliesCleanlyAndIsIdempotent(t *testing.T) {
 	// Drop the project tables first so the test proves a clean apply; this
 	// database is a disposable local instance.
 	if _, err := db.Pool.Exec(ctx, `DROP TABLE IF EXISTS
+		api_fills, api_batches, api_orders, api_books, api_commands, api_sessions, api_challenges,
 		chain_blocks, chain_logs, chain_receipts, tracked_txs, indexer_checkpoints,
 		outbox, settlement_results, relay_requests, worker_txs, signer_states, schema_migrations
 		CASCADE`); err != nil {
@@ -50,6 +51,7 @@ func TestMigrateAppliesCleanlyAndIsIdempotent(t *testing.T) {
 	}
 
 	tables := []string{
+		"api_fills", "api_batches", "api_orders", "api_books", "api_commands", "api_sessions", "api_challenges",
 		"chain_blocks", "chain_logs", "chain_receipts", "tracked_txs", "indexer_checkpoints",
 		"outbox", "settlement_results", "relay_requests", "worker_txs", "signer_states", "schema_migrations",
 	}

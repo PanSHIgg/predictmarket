@@ -73,6 +73,7 @@ func setupEnv(t *testing.T) *e2eEnv {
 		t.Fatalf("connect postgres: %v", err)
 	}
 	if _, err := pool.Exec(ctx, `DROP TABLE IF EXISTS
+		api_fills, api_batches, api_orders, api_books, api_commands, api_sessions, api_challenges,
 		chain_blocks, chain_logs, chain_receipts, tracked_txs, indexer_checkpoints,
 		outbox, settlement_results, relay_requests, worker_txs, signer_states, schema_migrations
 		CASCADE`); err != nil {
