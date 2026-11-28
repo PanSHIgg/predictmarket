@@ -396,12 +396,20 @@ func bestActiveOrder(book *orderBook, side BookSide) *orderState {
 // eligibility boundary of MATCHER_DESIGN.md §13.3: positive restores are only
 // legal for resting order types (GTC/GTD) that have not been canceled and have
 // not expired by the resolution time. Canceled, expired, and immediate-close
-// (FAK/FOK) orders can only ever move failed shares to closedUnfilled.
+// (FAK/FOK) orders can only ever move failed shares to closedUnfilled. The
+// whole restore vector is additionally simulated against MaxLevelShares before
+// any mutation: positive restoration is a writer decision, not reserved depth
+// capacity, and it may not reintroduce aggregate overflow through settlement.
 func (e *Engine) validFailedRestores(batch *batchState, restores []Restore, atUnix int64) bool {
 	if len(restores) != len(batch.pending) {
 		return false
 	}
+	book := e.books[batch.conditionID]
+	if book == nil {
+		return false
+	}
 	seen := make(map[string]struct{}, len(restores))
+	depthAdditions := make(map[levelKey]int64)
 	for _, restore := range restores {
 		pending, ok := batch.pending[restore.OrderHash]
 		if !ok {
@@ -425,6 +433,23 @@ func (e *Engine) validFailedRestores(batch *batchState, restores []Restore, atUn
 			if o.canceled || o.deadlineUnix <= atUnix {
 				return false
 			}
+			// Positive restores are the other operation, besides resting a PLACE
+			// residual, that can increase level depth. They are writer-controlled
+			// input rather than a reserved right: validate the whole vector before
+			// mutation so an over-cap restoration rejects atomically as BAD_RESTORES.
+			// Zero restoration remains available in every state, so the batch can
+			// still be finalized without violating the anti-abuse invariant.
+			key := levelKey{side: o.normSide, tick: o.normTick}
+			if restore.Shares > MaxLevelShares-depthAdditions[key] {
+				return false
+			}
+			depthAdditions[key] += restore.Shares
+		}
+	}
+	for key, added := range depthAdditions {
+		lvl := book.level(key.side, key.tick)
+		if lvl.unmatched < 0 || lvl.unmatched > MaxLevelShares-added {
+			return false
 		}
 	}
 	return true

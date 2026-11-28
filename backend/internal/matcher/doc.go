@@ -36,7 +36,14 @@
 // units and positive order sizes are aligned to SizeStep. Batch restores are
 // also required to be SizeStep-aligned so the invariant is preserved for every
 // possible writer decision. Level depth aggregates are exact accounting
-// counters rather than saturating display values. Matchability is derived from
-// the active-order queue rather than those counters, so aggregate bookkeeping
-// can never hide liquidity that is actually present.
+// counters rather than saturating display values. Every normalized price level
+// is bounded by MaxLevelShares: a GTC/GTD PLACE residual that would cross the
+// bound is rejected atomically with LEVEL_FULL, and a failed-settlement restore
+// vector that would cross it is rejected atomically with BAD_RESTORES. The
+// bound is an anti-abuse invariant far above plausible economic depth, not a
+// business limit. Snapshot restoration rejects an already over-cap level as
+// corrupt input rather than tolerating a state the fixed engine cannot create.
+// Matchability is derived from the active-order queue rather than those
+// counters, so aggregate bookkeeping can never hide liquidity that is actually
+// present.
 package matcher

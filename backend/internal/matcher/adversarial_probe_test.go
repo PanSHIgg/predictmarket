@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"sort"
 	"strconv"
+	"strings"
 	"testing"
 
 	"predictmarket/internal/protocol"
@@ -308,16 +309,17 @@ func TestProbeExpiredPlaceholderPositiveRestoreRejected(t *testing.T) {
 	}
 }
 
-// TestProbeAggregateDepthExactAfterLargeExpiry keeps the old overflow-boundary
-// fixture but asserts the replacement behavior: once the short-lived maximal
+// TestProbeAggregateDepthExactAfterLargeExpiry exercises cap-scale maximal
+// liquidity without crossing the admission cap: once the short-lived maximal
 // orders expire, exact incremental accounting must reconstruct the surviving
-// order's full depth instead of preserving a saturated approximation.
+// order's full depth.
 func TestProbeAggregateDepthExactAfterLargeExpiry(t *testing.T) {
 	h := newTestHarness(t)
 	shortDeadline := h.at + 1
-	for i := 0; i < 9224; i++ {
+	maxOrders := int(MaxLevelShares / MaxOrderShares)
+	for i := 0; i < maxOrders; i++ {
 		deadline := shortDeadline
-		if i == 9223 {
+		if i == maxOrders-1 {
 			deadline = h.at + 10_000
 		}
 		hash := fmt.Sprintf("probe-depth-%04d", i)
@@ -338,7 +340,302 @@ func TestProbeAggregateDepthExactAfterLargeExpiry(t *testing.T) {
 	if len(out.Intents) != 1 || len(out.Intents[0].Fills) != 1 {
 		t.Fatalf("active queue liquidity was hidden by the aggregate; intents=%+v (level unmatched=%d active=%d)", out.Intents, level.unmatched, level.activeUnmatched)
 	}
-	requireFill(t, out.Intents[0], 0, "probe-depth-9223", units(1), 50, protocol.Complementary)
+	requireFill(t, out.Intents[0], 0, fmt.Sprintf("probe-depth-%04d", maxOrders-1), units(1), 50, protocol.Complementary)
+}
+
+// TestProbeBookDeltaNeverNegativeAtInt64Boundary replays the OPEN-3 audit
+// input: same-level maximum-size orders eventually wrap the exact int64 depth
+// aggregate. The fixed engine must reject admissions at its level cap before
+// any negative aggregate can be published. Until that cap exists, the 9,224th
+// order publishes a negative depth and this test fails.
+func TestProbeBookDeltaNeverNegativeAtInt64Boundary(t *testing.T) {
+	h := newTestHarness(t)
+	deadline := h.at + 10_000
+	for i := 0; i < 10_000; i++ {
+		hash := fmt.Sprintf("probe-open3-depth-%04d", i)
+		p := probeMakeContractConsistentPlace(hash, "", YES, protocol.Sell, 50, MaxOrderShares/SizeStep, deadline, GTC)
+		out := h.place(testCondition, p)
+		if out.Rejected != "" {
+			if out.Rejected != RejectLevelFull {
+				t.Fatalf("depth insertion %d rejected with %q, want %s", i, out.Rejected, RejectLevelFull)
+			}
+			return
+		}
+		if out.Delta == nil {
+			t.Fatalf("depth insertion %d emitted no book delta", i)
+		}
+		var published int64
+		found := false
+		for _, change := range out.Delta.Changes {
+			if change.Side == ASK.String() && change.Tick == 50 {
+				parsed, err := strconv.ParseInt(change.Shares, 10, 64)
+				if err != nil {
+					t.Fatalf("depth insertion %d published non-numeric depth %q: %v", i, change.Shares, err)
+				}
+				published = parsed
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("depth insertion %d omitted ASK/50 from delta: %+v", i, out.Delta.Changes)
+		}
+		if published < 0 {
+			t.Fatalf("depth insertion %d published negative depth %d while liquidity is present", i, published)
+		}
+	}
+	t.Fatalf("10,000 maximum-size same-level orders were all admitted without a level-cap rejection")
+}
+
+// TestProbeLevelDepthCapAdmissionBoundary pins the intended anti-abuse cap:
+// 1,024 maximum-sized orders fit exactly at one level, while the next order is
+// an atomic admission rejection that consumes neither the hash nor bookSeq.
+func TestProbeLevelDepthCapAdmissionBoundary(t *testing.T) {
+	capMaxOrderEquivalents := int(MaxLevelShares / MaxOrderShares)
+	h := newTestHarness(t)
+	deadline := h.at + 10_000
+	for i := 0; i < capMaxOrderEquivalents; i++ {
+		hash := fmt.Sprintf("probe-open3-fit-%04d", i)
+		p := probeMakeContractConsistentPlace(hash, "", YES, protocol.Sell, 50, MaxOrderShares/SizeStep, deadline, GTC)
+		out := h.place(testCondition, p)
+		requireAccepted(t, out)
+		requireDeltaLevel(t, out, ASK, 50, int64(i+1)*MaxOrderShares)
+	}
+
+	book := h.e.books[testCondition]
+	level := book.level(ASK, 50)
+	wantDepth := int64(capMaxOrderEquivalents) * MaxOrderShares
+	if level.unmatched != wantDepth || level.activeUnmatched != wantDepth {
+		t.Fatalf("cap boundary depth mismatch: unmatched=%d active=%d, want %d", level.unmatched, level.activeUnmatched, wantDepth)
+	}
+	bookSeqBefore := book.bookSeq
+	out := h.place(testCondition, probeMakeContractConsistentPlace("probe-open3-overflow", "", YES, protocol.Sell, 50, MaxOrderShares/SizeStep, deadline, GTC))
+	requireRejected(t, out, RejectLevelFull)
+	if out.Delta != nil || len(out.Intents) != 0 || len(out.OrderUpdates) != 0 {
+		t.Fatalf("level-cap rejection was not atomic: %+v", out)
+	}
+	if book.bookSeq != bookSeqBefore || level.unmatched != wantDepth || level.activeUnmatched != wantDepth {
+		t.Fatalf("level-cap rejection mutated book state: seq=%d want=%d depth=%d active=%d", book.bookSeq, bookSeqBefore, level.unmatched, level.activeUnmatched)
+	}
+	if _, exists := h.e.orders["probe-open3-overflow"]; exists {
+		t.Fatalf("level-cap rejection consumed the order hash")
+	}
+}
+
+// probeFreezeYESBidsNearCap constructs a reachable bid level whose depth is
+// almost entirely frozen. Each maximal bid is partially matched for one share
+// step and therefore remains in the queue as frozen residual depth. Because the
+// older bids are frozen, a later ask can rest across them without matching;
+// this is the reachable state needed to test residual admission at a full side.
+// The returned value is the exact free capacity left at BID/60.
+func probeFreezeYESBidsNearCap(t *testing.T, h *testHarness, prefix string) int64 {
+	t.Helper()
+	maxOrders := int(MaxLevelShares / MaxOrderShares)
+	for i := 0; i < maxOrders; i++ {
+		bidHash := fmt.Sprintf("%s-bid-%04d", prefix, i)
+		requireAccepted(t, h.place(testCondition, probeMakeContractConsistentPlace(bidHash, "", YES, protocol.Buy, 60, MaxOrderShares/SizeStep, h.at+10_000, GTC)))
+		askHash := fmt.Sprintf("%s-freeze-%04d", prefix, i)
+		matched := h.place(testCondition, probeMakeContractConsistentPlace(askHash, "", YES, protocol.Sell, 50, 1, h.at+10_000, GTC))
+		requireAccepted(t, matched)
+		requireFill(t, matched.Intents[0], 0, bidHash, units(1), 60, protocol.Complementary)
+	}
+	level := h.e.books[testCondition].level(BID, 60)
+	freeCapacity := MaxLevelShares - level.unmatched
+	wantFree := int64(maxOrders) * SizeStep
+	if freeCapacity != wantFree || level.activeUnmatched != 0 {
+		t.Fatalf("frozen near-cap fixture mismatch: depth=%d free=%d active=%d, want free=%d active=0", level.unmatched, freeCapacity, level.activeUnmatched, wantFree)
+	}
+	return freeCapacity
+}
+
+func TestProbeLevelCapUsesExactRestingResidual(t *testing.T) {
+	t.Run("fully consumed taker does not consume level capacity", func(t *testing.T) {
+		h := newTestHarness(t)
+		probeFreezeYESBidsNearCap(t, h, "probe-open3-full")
+		requireAccepted(t, h.place(testCondition, probeMakeContractConsistentPlace("probe-open3-full-ask", "", YES, protocol.Sell, 50, MaxOrderShares/SizeStep, h.at+10_000, GTC)))
+
+		out := h.place(testCondition, probeMakeContractConsistentPlace("probe-open3-full-taker", "", YES, protocol.Buy, 60, MaxOrderShares/SizeStep, h.at+10_000, GTC))
+		requireAccepted(t, out)
+		requireFill(t, out.Intents[0], 0, "probe-open3-full-ask", MaxOrderShares, 50, protocol.Complementary)
+		for _, change := range out.Delta.Changes {
+			if change.Side == BID.String() && change.Tick == 60 {
+				t.Fatalf("fully consumed taker touched the nearly full bid level: %+v", out.Delta.Changes)
+			}
+		}
+		if update := updateFor(t, out, "probe-open3-full-taker"); update.InBook || update.UnmatchedShares != 0 {
+			t.Fatalf("fully consumed taker unexpectedly rests: %+v", update)
+		}
+	})
+
+	t.Run("exact partial residual fits even when full signed size would not", func(t *testing.T) {
+		h := newTestHarness(t)
+		freeCapacity := probeFreezeYESBidsNearCap(t, h, "probe-open3-part")
+		matchedShares := MaxOrderShares - freeCapacity
+		requireAccepted(t, h.place(testCondition, probeMakeContractConsistentPlace("probe-open3-part-ask", "", YES, protocol.Sell, 50, matchedShares/SizeStep, h.at+10_000, GTC)))
+
+		out := h.place(testCondition, probeMakeContractConsistentPlace("probe-open3-part-taker", "", YES, protocol.Buy, 60, MaxOrderShares/SizeStep, h.at+10_000, GTC))
+		requireAccepted(t, out)
+		requireFill(t, out.Intents[0], 0, "probe-open3-part-ask", matchedShares, 50, protocol.Complementary)
+		requireDeltaLevel(t, out, BID, 60, MaxLevelShares)
+		update := updateFor(t, out, "probe-open3-part-taker")
+		if !update.InBook || !update.Frozen || update.UnmatchedShares != freeCapacity {
+			t.Fatalf("exact residual did not rest frozen at the cap boundary: %+v (free=%d)", update, freeCapacity)
+		}
+	})
+
+	t.Run("over-cap residual rejection is atomic before matching commits", func(t *testing.T) {
+		h := newTestHarness(t)
+		probeFreezeYESBidsNearCap(t, h, "probe-open3-atomic")
+		requireAccepted(t, h.place(testCondition, h.order("probe-open3-atomic-ask", YES, protocol.Sell, 50, 1, GTC)))
+		book := h.e.books[testCondition]
+		bookSeqBefore := book.bookSeq
+
+		out := h.place(testCondition, probeMakeContractConsistentPlace("probe-open3-atomic-taker", "", YES, protocol.Buy, 60, MaxOrderShares/SizeStep, h.at+10_000, GTC))
+		requireRejected(t, out, RejectLevelFull)
+		if out.Delta != nil || len(out.Intents) != 0 || len(out.OrderUpdates) != 0 {
+			t.Fatalf("over-cap residual rejection was not atomic: %+v", out)
+		}
+		if _, exists := h.e.orders["probe-open3-atomic-taker"]; exists {
+			t.Fatalf("over-cap residual rejection consumed the taker hash")
+		}
+		ask := h.e.orders["probe-open3-atomic-ask"]
+		if ask.unmatched != units(1) || ask.pending != 0 || book.bookSeq != bookSeqBefore {
+			t.Fatalf("rejected matching simulation touched maker or book state: ask=%+v seq=%d want=%d", ask, book.bookSeq, bookSeqBefore)
+		}
+	})
+}
+
+func TestProbePositiveRestoreCannotBypassLevelCap(t *testing.T) {
+	h := newTestHarness(t)
+	freeCapacity := probeFreezeYESBidsNearCap(t, h, "probe-open3-restore")
+	requireAccepted(t, h.place(testCondition, probeMakeContractConsistentPlace("probe-open3-restore-ask", "", YES, protocol.Sell, 50, MaxOrderShares/SizeStep, h.at+10_000, GTC)))
+	matched := h.place(testCondition, probeMakeContractConsistentPlace("probe-open3-restore-taker", "", YES, protocol.Buy, 60, MaxOrderShares/SizeStep, h.at+10_000, GTC))
+	requireAccepted(t, matched)
+	batchID := matched.Intents[0].BatchID
+	restores := []Restore{
+		{OrderHash: "probe-open3-restore-ask", Shares: 0},
+		{OrderHash: "probe-open3-restore-taker", Shares: MaxOrderShares},
+	}
+
+	rejected := h.settle(testCondition, batchID, protocol.Failed, restores)
+	requireRejected(t, rejected, RejectBadRestores)
+	if rejected.Delta != nil || len(rejected.Intents) != 0 || len(rejected.OrderUpdates) != 0 {
+		t.Fatalf("over-cap restore mutated settlement output: %+v", rejected)
+	}
+	if _, stillInFlight := h.e.batches[batchID]; !stillInFlight {
+		t.Fatalf("over-cap restore consumed batch")
+	}
+
+	cancel := h.cancel(testCondition, "probe-open3-restore-bid-0000")
+	requireAccepted(t, cancel)
+	afterCancel := MaxLevelShares - freeCapacity - (MaxOrderShares - SizeStep)
+	requireDeltaLevel(t, cancel, BID, 60, afterCancel)
+	failed := h.settle(testCondition, batchID, protocol.Failed, restores)
+	requireAccepted(t, failed)
+	if len(failed.Intents) != 0 {
+		t.Fatalf("taker-only restore unexpectedly uncrossed: %+v", failed.Intents)
+	}
+	requireDeltaLevel(t, failed, BID, 60, afterCancel+MaxOrderShares)
+	if update := updateFor(t, failed, "probe-open3-restore-taker"); !update.InBook || update.UnmatchedShares != MaxOrderShares {
+		t.Fatalf("restored taker did not enter the freed level capacity: %+v", update)
+	}
+}
+
+func TestProbeCumulativePositiveRestoresCannotBypassLevelCap(t *testing.T) {
+	h := newTestHarness(t)
+	halfUnits := (MaxOrderShares / 2) / SizeStep
+	quarterUnits := (MaxOrderShares / 4) / SizeStep
+	requireAccepted(t, h.place(testCondition, probeMakeContractConsistentPlace("probe-open3-cum-m1", "", YES, protocol.Sell, 50, halfUnits, h.at+10_000, GTC)))
+	requireAccepted(t, h.place(testCondition, probeMakeContractConsistentPlace("probe-open3-cum-m2", "", YES, protocol.Sell, 50, halfUnits, h.at+10_000, GTC)))
+	matched := h.place(testCondition, probeMakeContractConsistentPlace("probe-open3-cum-taker", "", YES, protocol.Buy, 60, MaxOrderShares/SizeStep, h.at+10_000, GTC))
+	requireAccepted(t, matched)
+	requireFill(t, matched.Intents[0], 0, "probe-open3-cum-m1", MaxOrderShares/2, 50, protocol.Complementary)
+	requireFill(t, matched.Intents[0], 1, "probe-open3-cum-m2", MaxOrderShares/2, 50, protocol.Complementary)
+	batchID := matched.Intents[0].BatchID
+
+	maxOrders := int(MaxLevelShares / MaxOrderShares)
+	for i := 0; i < maxOrders-1; i++ {
+		hash := fmt.Sprintf("probe-open3-cum-fill-%04d", i)
+		p := probeMakeContractConsistentPlace(hash, "", YES, protocol.Sell, 50, MaxOrderShares/SizeStep, h.at+10_000, GTC)
+		requireAccepted(t, h.place(testCondition, p))
+	}
+	requireAccepted(t, h.place(testCondition, probeMakeContractConsistentPlace("probe-open3-cum-fill-quarter", "", YES, protocol.Sell, 50, quarterUnits, h.at+10_000, GTC)))
+	freeCapacity := MaxLevelShares - h.e.books[testCondition].level(ASK, 50).unmatched
+	if freeCapacity != 3*(MaxOrderShares/4) {
+		t.Fatalf("fixture free capacity %d, want %d", freeCapacity, 3*(MaxOrderShares/4))
+	}
+
+	restores := []Restore{
+		{OrderHash: "probe-open3-cum-m1", Shares: MaxOrderShares / 2},
+		{OrderHash: "probe-open3-cum-m2", Shares: MaxOrderShares / 2},
+		{OrderHash: "probe-open3-cum-taker", Shares: 0},
+	}
+	rejected := h.settle(testCondition, batchID, protocol.Failed, restores)
+	requireRejected(t, rejected, RejectBadRestores)
+	if _, stillInFlight := h.e.batches[batchID]; !stillInFlight {
+		t.Fatalf("cumulatively over-cap restore consumed batch")
+	}
+
+	requireAccepted(t, h.cancel(testCondition, "probe-open3-cum-fill-0000"))
+	failed := h.settle(testCondition, batchID, protocol.Failed, restores)
+	requireAccepted(t, failed)
+	if len(failed.Intents) != 0 {
+		t.Fatalf("maker-only cumulative restores unexpectedly uncrossed: %+v", failed.Intents)
+	}
+	requireDeltaLevel(t, failed, ASK, 50, MaxLevelShares-3*(MaxOrderShares/4))
+}
+
+func TestProbeSnapshotRestoreLevelCapBoundary(t *testing.T) {
+	buildSnapshot := func(orderCount int) Snapshot {
+		hashes := make([]string, 0, orderCount)
+		orders := make([]OrderSnapshot, 0, orderCount)
+		for i := 0; i < orderCount; i++ {
+			hash := fmt.Sprintf("probe-open3-snapshot-%04d", i)
+			hashes = append(hashes, hash)
+			orders = append(orders, OrderSnapshot{
+				OrderHash:       hash,
+				ConditionID:     testCondition,
+				Maker:           "probe-snapshot-maker",
+				Token:           YES,
+				Side:            protocol.Sell,
+				Tick:            50,
+				Shares:          MaxOrderShares,
+				DeadlineUnix:    2_000,
+				TimeInForce:     GTC,
+				AcceptedSeq:     uint64(i + 1),
+				UnmatchedShares: MaxOrderShares,
+				InBook:          true,
+			})
+		}
+		return Snapshot{
+			Version:    SnapshotVersion,
+			LastSeq:    uint64(orderCount),
+			LastAtUnix: 1_000,
+			Markets:    []string{testCondition},
+			Books: []BookSnapshot{{
+				ConditionID: testCondition,
+				BookSeq:     1,
+				Orders:      orders,
+				Levels: []LevelSnapshot{{
+					Side:        ASK,
+					Tick:        50,
+					OrderHashes: hashes,
+				}},
+			}},
+			SeenOrderHashes: hashes,
+		}
+	}
+
+	capOrders := int(MaxLevelShares / MaxOrderShares)
+	if _, err := RestoreSnapshot(buildSnapshot(capOrders)); err != nil {
+		t.Fatalf("exact-cap snapshot rejected: %v", err)
+	}
+	_, err := RestoreSnapshot(buildSnapshot(capOrders + 1))
+	if err == nil {
+		t.Fatalf("over-cap snapshot was restored")
+	}
+	if !strings.Contains(err.Error(), "aggregate depth cap") {
+		t.Fatalf("over-cap snapshot error %q, want aggregate depth cap", err)
+	}
 }
 
 // TestProbeUncrossTakerOutsideSettledBatchGetsOrderUpdate covers the uncross
@@ -377,18 +674,18 @@ func TestProbeUncrossTakerOutsideSettledBatchGetsOrderUpdate(t *testing.T) {
 	}
 }
 
-// TestProbeDepthSaturationExpiryReplayConsistency drives a level beyond the
-// old saturated int64 display maximum, then expires all maximal liquidity while
-// one small order survives. Internal depth must return to the exact surviving
-// sum, the surviving active-queue order must remain matchable, and restoring a
-// snapshot must not change the next command's output.
-func TestProbeDepthSaturationExpiryReplayConsistency(t *testing.T) {
+// TestProbeDepthCapExpiryReplayConsistency drives a level close to the
+// admission cap, then expires all maximal liquidity while one small order
+// survives. Internal depth must return to the exact surviving sum, the
+// surviving active-queue order must remain matchable, and restoring a snapshot
+// must not change the next command's output.
+func TestProbeDepthCapExpiryReplayConsistency(t *testing.T) {
 	h := newTestHarness(t)
 	requireAccepted(t, h.place(testCondition, h.order("probe-depth-survivor", YES, protocol.Sell, 50, 1, GTC)))
 
 	shortDeadline := h.at + 1
-	const saturatingOrders = 9224
-	for i := 0; i < saturatingOrders; i++ {
+	expiringOrders := int(MaxLevelShares/MaxOrderShares) - 1
+	for i := 0; i < expiringOrders; i++ {
 		hash := fmt.Sprintf("probe-depth-hot-%04d", i)
 		p := probeMakeContractConsistentPlace(hash, "", YES, protocol.Sell, 50, MaxOrderShares/SizeStep, shortDeadline, GTC)
 		requireAccepted(t, h.place(testCondition, p))
@@ -414,7 +711,7 @@ func TestProbeDepthSaturationExpiryReplayConsistency(t *testing.T) {
 	snapshot := h.e.Snapshot()
 	restoredEngine, err := RestoreSnapshot(snapshot)
 	if err != nil {
-		t.Fatalf("restore saturated-depth snapshot: %v", err)
+		t.Fatalf("restore near-cap-depth snapshot: %v", err)
 	}
 
 	cmd := h.nextCommand(testCondition, protocol.PlaceCommand)
@@ -434,7 +731,7 @@ func TestProbeDepthSaturationExpiryReplayConsistency(t *testing.T) {
 		return out.Intents[0].Fills[0].Maker.OrderHash
 	}
 	if got := matchMaker(liveOut); got != "probe-depth-survivor" {
-		t.Errorf("live engine did not match the active survivor after depth saturation; maker=%q intents=%+v depth=%s active=%s", got, liveOut.Intents, fmt.Sprint(level.unmatched), fmt.Sprint(level.activeUnmatched))
+		t.Errorf("live engine did not match the active survivor after near-cap expiry; maker=%q intents=%+v depth=%s active=%s", got, liveOut.Intents, fmt.Sprint(level.unmatched), fmt.Sprint(level.activeUnmatched))
 	}
 	if got := matchMaker(restoredOut); got != "probe-depth-survivor" {
 		t.Errorf("restored engine did not match the active survivor; maker=%q intents=%+v", got, restoredOut.Intents)
