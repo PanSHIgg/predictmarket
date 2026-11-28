@@ -134,7 +134,7 @@ func TestWorkerSettlementAndRelayIntegration(t *testing.T) {
 	if err := harness.MintUSD(actors.AdminKey, actors.MarketAdmin, big.NewInt(20*integration.Unit)); err != nil {
 		t.Fatalf("mint admin collateral: %v", err)
 	}
-	market, err := harness.CreateBinaryMarket(actors.AdminKey, byte(time.Now().UnixNano()), closeTime, 500, actors.FeeReceiver)
+	market, err := harness.CreateBinaryMarket(actors.AdminKey, uint64(time.Now().UnixNano()), closeTime, 500, actors.FeeReceiver)
 	if err != nil {
 		t.Fatalf("create market: %v", err)
 	}

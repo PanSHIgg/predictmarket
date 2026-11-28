@@ -263,9 +263,9 @@ func (e *executor) prepareGas(ctx context.Context, plan txPlan) (uint64, *big.In
 		if reason, ok := revertReasonFromError(err); ok {
 			return 0, nil, preflightf("gas estimation reverted: %s", reason)
 		}
-		if plan.EnforceBudget && strings.Contains(strings.ToLower(err.Error()), "insufficient funds") {
-			return 0, nil, preflightf("estimated gas cost exceeds relayer balance: %v", err)
-		}
+		// Insufficient operator funds are deliberately NOT terminal: balance is
+		// infrastructure state, not a deterministic property of the request, so
+		// the error stays transient and the pipeline retries until refilled.
 		return 0, nil, fmt.Errorf("estimate gas for %s: %w", plan.To, err)
 	}
 	gasLimit := addGasMargin(estimated)
@@ -286,7 +286,9 @@ func (e *executor) prepareGas(ctx context.Context, plan txPlan) (uint64, *big.In
 		}
 		cost := new(big.Int).Mul(new(big.Int).SetUint64(gasLimit), gasPrice)
 		if cost.Cmp(balance) > 0 {
-			return 0, nil, preflightf("estimated gas cost %s wei exceeds relayer balance %s wei", cost, balance)
+			// Transient by design: a user relay request must never be
+			// terminalized by the operator's temporary funding window.
+			return 0, nil, fmt.Errorf("estimated gas cost %s wei exceeds relayer balance %s wei", cost, balance)
 		}
 	}
 	return gasLimit, gasPrice, nil

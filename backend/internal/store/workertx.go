@@ -59,10 +59,13 @@ func InsertWorkerTx(ctx context.Context, q Querier, tx WorkerTx) error {
 	return nil
 }
 
-// MarkWorkerTxBroadcast records the broadcast time after sending.
+// MarkWorkerTxBroadcast records the broadcast time after sending. Rebroadcasts
+// refresh the timestamp: the resend timeout measures silence since the most
+// recent attempt, and recovery re-entries must not treat the original
+// broadcast time as instantly expired.
 func MarkWorkerTxBroadcast(ctx context.Context, q Querier, chainID int64, txHash string) error {
 	_, err := q.Exec(ctx, `UPDATE worker_txs SET broadcast_at = now()
-		WHERE chain_id = $1 AND tx_hash = $2 AND broadcast_at IS NULL`, chainID, hexlower(txHash))
+		WHERE chain_id = $1 AND tx_hash = $2`, chainID, hexlower(txHash))
 	if err != nil {
 		return fmt.Errorf("mark worker tx broadcast %s: %w", txHash, err)
 	}

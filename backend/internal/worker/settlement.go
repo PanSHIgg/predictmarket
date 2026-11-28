@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"predictmarket/internal/chaincfg"
 	"predictmarket/internal/store"
@@ -193,7 +194,7 @@ func (p *settlementPipeline) callbacks(batchID string) txCallbacks {
 		if receipt != nil {
 			result.BlockHash = strings.ToLower(receipt.BlockHash)
 		}
-		if err := appendSettlementResultOnce(ctx, p.db, result); err != nil {
+		if err := appendSettlementResult(ctx, p.db, result); err != nil {
 			return err
 		}
 		if p.logger != nil {
@@ -221,10 +222,34 @@ func (p *settlementPipeline) callbacks(batchID string) txCallbacks {
 	}
 }
 
+// appendSettlementResult retries the read-dedupe-insert sequence when a
+// concurrent writer wins the revision race: max(revision)+1 is computed inside
+// the INSERT, so two writers can allocate the same revision and the loser
+// fails with 23505. Re-reading latest on retry either dedupes against the
+// winner's row or allocates the next revision.
+func appendSettlementResult(ctx context.Context, db *store.DB, result store.SettlementResultRow) error {
+	var err error
+	for attempt := 0; attempt < 4; attempt++ {
+		err = appendSettlementResultOnce(ctx, db, result)
+		var pgErr *pgconn.PgError
+		if err == nil || !errors.As(err, &pgErr) || pgErr.Code != "23505" {
+			return err
+		}
+	}
+	return err
+}
+
 func appendSettlementResultOnce(ctx context.Context, db *store.DB, result store.SettlementResultRow) error {
 	latest, err := store.LatestSettlementResult(ctx, db.Pool, result.BatchID)
 	if err != nil {
 		return err
+	}
+	// Terminal facts dedupe on status alone: the failure reason is enriched by
+	// a best-effort replay RPC whose output can vary between retries, so a
+	// retried terminal append must not emit a second terminal revision just
+	// because the reason string was re-derived differently.
+	if latest != nil && latest.Status == result.Status && result.Status == store.ResultFailed {
+		return nil
 	}
 	if latest != nil && latest.Status == result.Status &&
 		strings.EqualFold(latest.TxHash, result.TxHash) &&
@@ -238,7 +263,7 @@ func appendSettlementResultOnce(ctx context.Context, db *store.DB, result store.
 }
 
 func (p *settlementPipeline) failBatch(ctx context.Context, batch *store.OutboxBatch, reason string) error {
-	if err := appendSettlementResultOnce(ctx, p.db, store.SettlementResultRow{
+	if err := appendSettlementResult(ctx, p.db, store.SettlementResultRow{
 		BatchID: batch.BatchID,
 		Status:  store.ResultFailed,
 		Reason:  reason,

@@ -59,6 +59,15 @@ func planReorg(initial, floor uint64, storedAt storedLookup, chainAt chainLookup
 		if chain != nil && higher != nil && higher.Number == height+1 && higher.ParentHash != chain.Hash {
 			return reorgPlan{}, fmt.Errorf("inconsistent chain observations: header %d does not parent header %d", height, height+1)
 		}
+		if chain == nil && higher != nil {
+			// Heights above the first replacement header may legitimately be
+			// empty when the new fork is shorter. Once a non-nil header has been
+			// observed, though, every lower height must exist; a hole means the
+			// node is transiently inconsistent or pruned, not that the chain
+			// diverged. Treating it as divergence would retire the true common
+			// ancestor and splice headers across the hole into a hybrid chain.
+			return reorgPlan{}, fmt.Errorf("chain observation gap: header %d missing below observed header %d", height, higher.Number)
+		}
 
 		if stored != nil && chain != nil && stored.Hash == chain.Hash {
 			plan.HasAncestor = true

@@ -484,11 +484,14 @@ func (i *Indexer) reconcile(ctx context.Context, tip uint64) (restart uint64, de
 				return 0, 0, err
 			}
 		}
-		if divergence.New != nil {
-			if err := store.UpsertCanonicalBlock(ctx, tx, i.cfg.ChainID, int64(divergence.Height), divergence.New.Hash.Hex(), divergence.New.ParentHash.Hex()); err != nil {
-				return 0, 0, err
-			}
-		}
+		// Replacement headers are deliberately NOT written here. writeBlock is
+		// the sole canonical writer, and only after the block's logs and tracked
+		// receipts have been validated. Prewriting unprocessed headers would let
+		// stale descendants survive a later overlapping reorg: validation only
+		// examines the processed tip, so canonical rows above it would never be
+		// retired and ConfirmedTip would be inflated. With this invariant the
+		// canonical chain is always contiguous and its highest block is always
+		// fully processed, so a missing or lower canonical tip is conservative.
 	}
 	if plan.HasAncestor {
 		if err := store.SetCheckpoint(ctx, tx, i.cfg.ChainID, i.cfg.Scope, int64(plan.Ancestor), plan.AncestorHash.Hex()); err != nil {
@@ -509,8 +512,11 @@ func (i *Indexer) reconcile(ctx context.Context, tip uint64) (restart uint64, de
 }
 
 // sweepReceipts covers the crash/ordering edge where a worker records a tracked
-// hash only after the including block was already processed. Rows that already
-// exist are left alone; normal block processing moves them on re-inclusion.
+// hash only after the including block was already processed. Rows are refreshed
+// whenever they are missing OR still point at a non-canonical block: a reorg
+// race can make the receipt lookup during block processing temporarily return
+// nil, and skipping the row forever would permanently strand a live transaction
+// against its old reorged-out block.
 func (i *Indexer) sweepReceipts(ctx context.Context) error {
 	tracked, err := store.ListTrackedTxs(ctx, i.db.Pool, i.cfg.ChainID)
 	if err != nil {
@@ -527,7 +533,7 @@ func (i *Indexer) sweepReceipts(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if existing != nil {
+		if existing != nil && existing.Canonical {
 			continue
 		}
 		receipt, err := i.source.TransactionReceipt(ctx, txHash)

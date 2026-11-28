@@ -48,17 +48,20 @@ type txDecision struct {
 // decideTxAction is the pure transaction state machine. It never authorizes a
 // nonce change: a timeout is actionable only while the chain pending nonce is
 // still exactly this transaction's nonce, and the executor always rebroadcasts
-// the identical signed transaction bytes.
+// the identical signed transaction bytes. Reverted receipts are deliberately
+// symmetric to successful ones: revert-ness is not fork-deterministic because
+// preceding state differs across forks, so failure only becomes terminal at
+// the confirmation depth and remains regressable while shallow.
 func decideTxAction(input txDecisionInput) txDecision {
 	var decision txDecision
 
 	if input.Receipt != nil && input.Receipt.Canonical {
-		if input.Receipt.Status != 1 {
-			decision.Failed = true
-			return decision
-		}
 		if input.Receipt.BlockNumber <= input.ConfirmedTip {
-			decision.Confirmed = true
+			if input.Receipt.Status != 1 {
+				decision.Failed = true
+			} else {
+				decision.Confirmed = true
+			}
 		} else {
 			decision.Mined = true
 		}

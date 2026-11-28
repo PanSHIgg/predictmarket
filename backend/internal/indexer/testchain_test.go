@@ -3,6 +3,7 @@ package indexer
 import (
 	"context"
 	"encoding/binary"
+	"fmt"
 	"math/big"
 	"sync"
 
@@ -16,6 +17,7 @@ type fakeSource struct {
 	blocks   map[uint64]Header
 	logs     map[common.Hash][]types.Log
 	receipts map[common.Hash]*types.Receipt
+	failLogs map[common.Hash]bool
 }
 
 func newFakeSource() *fakeSource {
@@ -46,6 +48,9 @@ func (f *fakeSource) HeaderByNumber(_ context.Context, number uint64) (*Header, 
 func (f *fakeSource) Logs(_ context.Context, blockHash common.Hash, addresses []common.Address) ([]types.Log, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.failLogs[blockHash] {
+		return nil, fmt.Errorf("injected logs failure for %s", blockHash)
+	}
 	allowed := make(map[common.Address]bool, len(addresses))
 	for _, address := range addresses {
 		allowed[address] = true

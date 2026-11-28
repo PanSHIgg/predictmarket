@@ -3,6 +3,7 @@ package testchain
 import (
 	"context"
 	"crypto/ecdsa"
+	"encoding/binary"
 	"fmt"
 	"math/big"
 	"time"
@@ -169,7 +170,7 @@ type CreatedMarket struct {
 // CreateBinaryMarket runs the full market creation flow: reward approval,
 // registry.createMarket (parsing MarketCreated for the identifiers), then
 // exchange.registerMarket with the given fee parameters.
-func (h *Harness) CreateBinaryMarket(adminKey *ecdsa.PrivateKey, seed byte, closeTime uint64, feeRateBps uint16, feeReceiver common.Address) (*CreatedMarket, error) {
+func (h *Harness) CreateBinaryMarket(adminKey *ecdsa.PrivateKey, seed uint64, closeTime uint64, feeRateBps uint16, feeReceiver common.Address) (*CreatedMarket, error) {
 	registry, err := h.registry()
 	if err != nil {
 		return nil, err
@@ -201,10 +202,12 @@ func (h *Harness) CreateBinaryMarket(adminKey *ecdsa.PrivateKey, seed byte, clos
 	}
 
 	var marketKey, rulesHash [32]byte
-	marketKey[31] = seed
-	marketKey[30] = 0x42
-	rulesHash[31] = seed
-	rulesHash[30] = 0x99
+	// The seed carries the full nanosecond clock so repeated test runs against
+	// the persistent local chain never collide on a market key.
+	binary.BigEndian.PutUint64(marketKey[24:], seed)
+	marketKey[22] = 0x42
+	binary.BigEndian.PutUint64(rulesHash[24:], seed)
+	rulesHash[22] = 0x99
 	tx, err := registry.CreateMarket(opts, marketKey, "Will the integration test pass?", "https://example.invalid/resolution", rulesHash, closeTime)
 	if err != nil {
 		return nil, fmt.Errorf("createMarket: %w", err)

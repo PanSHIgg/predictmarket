@@ -520,3 +520,140 @@ func TestSameHeightStaleBlockIsRetired(t *testing.T) {
 		t.Fatal("stale same-height block is still canonical")
 	}
 }
+
+// TestOverlappingReorgRetiresUnprocessedDescendants is the regression test for
+// the prewritten-header canonicality defect: replacement headers must never
+// become canonical before writeBlock replays them, because validation only
+// examines the processed tip and stale descendants above it would survive a
+// second overlapping reorg and inflate ConfirmedTip.
+func TestOverlappingReorgRetiresUnprocessedDescendants(t *testing.T) {
+	const chainID = int64(910108)
+	db, ctx := integrationDB(t, chainID)
+	scope := "overlapping-reorg"
+
+	shared, sharedTip := makeBranch(1, 5, 0x21, common.Hash{})
+	forkA, _ := makeBranch(6, 10, 0xaa, sharedTip)
+	forkB, _ := makeBranch(6, 10, 0xbb, sharedTip)
+	forkC, _ := makeBranch(6, 8, 0xcc, sharedTip)
+	chainA := mergeChain(shared, forkA)
+	chainB := mergeChain(shared, forkB)
+	chainC := mergeChain(shared, forkC)
+
+	source := newFakeSource()
+	source.setChain(chainA, 10)
+	chainIndexer := mustIndexer(t, db, source, chainID, scope, 1, testAddress(0xb1))
+	requireNoError(t, chainIndexer.SyncOnce(ctx))
+
+	// Reorg to fork B, but make processing block B9 fail. The first sync round
+	// reconciles and replays B6-B8, then dies mid-replay: checkpoint 8, heights
+	// 9-10 of fork B observed but unprocessed.
+	if source.failLogs == nil {
+		source.failLogs = make(map[common.Hash]bool)
+	}
+	source.failLogs[chainB[9].Hash] = true
+	source.setChain(chainB, 10)
+	if err := chainIndexer.SyncOnce(ctx); err == nil {
+		t.Fatal("expected injected logs failure at B9")
+	}
+	delete(source.failLogs, chainB[9].Hash)
+	checkpoint, err := store.GetCheckpoint(ctx, db.Pool, chainID, scope)
+	requireNoError(t, err)
+	if checkpoint == nil || checkpoint.BlockNumber != 8 {
+		t.Fatalf("checkpoint after partial replay=%+v, want block 8", checkpoint)
+	}
+
+	// Overlapping reorg to the shorter fork C before replay completes. The
+	// walk starts at the processed tip 8 and never examines heights 9-10, so
+	// any canonical row surviving above 8 is proof of the prewrite defect.
+	source.setChain(chainC, 8)
+	requireNoError(t, chainIndexer.SyncOnce(ctx))
+
+	for number := uint64(6); number <= 8; number++ {
+		canonical, err := store.CanonicalBlockAt(ctx, db.Pool, chainID, int64(number))
+		requireNoError(t, err)
+		if canonical == nil || canonical.Hash != chainC[number].Hash.Hex() {
+			t.Fatalf("canonical block %d=%+v, want %s", number, canonical, chainC[number].Hash.Hex())
+		}
+	}
+	var maxCanonical int64
+	requireNoError(t, db.Pool.QueryRow(ctx,
+		`SELECT COALESCE(max(number), 0) FROM chain_blocks WHERE chain_id = $1 AND canonical`, chainID).Scan(&maxCanonical))
+	if maxCanonical != 8 {
+		t.Fatalf("highest canonical block=%d, want 8; unprocessed descendants survived the overlapping reorg", maxCanonical)
+	}
+	// Rows for B9/B10 may legitimately not exist at all (they were never
+	// replayed); what matters is that none of them is canonical. canonicalFlag
+	// cannot express a missing row, so count directly.
+	var staleCanonical int
+	requireNoError(t, db.Pool.QueryRow(ctx, `SELECT count(*) FROM chain_blocks
+		WHERE chain_id = $1 AND number IN (9, 10) AND canonical`, chainID).Scan(&staleCanonical))
+	if staleCanonical != 0 {
+		t.Fatalf("%d unprocessed replacement blocks at heights 9-10 are canonical", staleCanonical)
+	}
+	// ConfirmedTip derives from max(number): with the inflated tip the worker
+	// would have confirmed receipts at insufficient depth.
+	tip, err := store.ConfirmedTip(ctx, db.Pool, chainID, 2)
+	requireNoError(t, err)
+	if tip != 6 {
+		t.Fatalf("confirmed tip=%d, want 6 (real tip 8 minus depth 2)", tip)
+	}
+	checkpoint, err = store.GetCheckpoint(ctx, db.Pool, chainID, scope)
+	requireNoError(t, err)
+	if checkpoint == nil || checkpoint.BlockNumber != 8 || checkpoint.BlockHash != chainC[8].Hash.Hex() {
+		t.Fatalf("checkpoint after overlapping reorg=%+v, want 8/%s", checkpoint, chainC[8].Hash.Hex())
+	}
+}
+
+// TestReceiptSweepRefreshesNonCanonicalRow covers the reorg race where the
+// receipt lookup during block processing temporarily returns nil: an existing
+// receipt row pointing at the reorged-out block must be refreshed by a later
+// sweep rather than skipped forever.
+func TestReceiptSweepRefreshesNonCanonicalRow(t *testing.T) {
+	const chainID = int64(910109)
+	db, ctx := integrationDB(t, chainID)
+	scope := "sweep-refresh"
+
+	shared, sharedTip := makeBranch(1, 5, 0x22, common.Hash{})
+	forkA, _ := makeBranch(6, 7, 0xad, sharedTip)
+	forkB, _ := makeBranch(6, 7, 0xbd, sharedTip)
+	chainA := mergeChain(shared, forkA)
+	chainB := mergeChain(shared, forkB)
+	txHash := testHash(0x77, 1)
+	watched := testAddress(0xb2)
+
+	source := newFakeSource()
+	chainAWithTx := copyChain(chainA)
+	addTx(chainAWithTx, 7, txHash)
+	source.setChain(chainAWithTx, 7)
+	source.setReceipt(makeReceipt(txHash, chainAWithTx[7]))
+	chainIndexer := mustIndexer(t, db, source, chainID, scope, 1, watched)
+	requireNoError(t, store.InsertTrackedTx(ctx, db.Pool, store.TrackedTx{ChainID: chainID, TxHash: txHash.Hex(), Kind: "settlement", RefID: "refresh-test"}))
+	requireNoError(t, chainIndexer.SyncOnce(ctx))
+
+	// Reorg to fork B which re-includes the same transaction at height 6. The
+	// first receipt lookup during B6 processing races and returns nil, so the
+	// row is left pointing at reorged-out A7. Only the sweep can repair it.
+	chainBWithTx := copyChain(chainB)
+	addTx(chainBWithTx, 6, txHash)
+	source.setChain(chainBWithTx, 7)
+	source.deleteReceipt(txHash)
+	requireNoError(t, chainIndexer.SyncOnce(ctx))
+
+	stored, err := store.AnyReceipt(ctx, db.Pool, chainID, txHash.Hex())
+	requireNoError(t, err)
+	if stored == nil {
+		t.Fatal("receipt row missing after reorg")
+	}
+	// Now the node catches up and serves the receipt against B6. The sweep must
+	// move the existing non-canonical row even though it already exists.
+	source.setReceipt(makeReceipt(txHash, chainBWithTx[6]))
+	requireNoError(t, chainIndexer.SyncOnce(ctx))
+	stored, err = store.AnyReceipt(ctx, db.Pool, chainID, txHash.Hex())
+	requireNoError(t, err)
+	if stored == nil || stored.BlockHash != chainBWithTx[6].Hash.Hex() {
+		t.Fatalf("receipt after sweep=%+v, want block hash %s", stored, chainBWithTx[6].Hash.Hex())
+	}
+	if !stored.Canonical {
+		t.Fatalf("receipt at %s is not canonical after refresh", stored.BlockHash)
+	}
+}

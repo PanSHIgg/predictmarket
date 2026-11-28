@@ -74,6 +74,14 @@ func TestDecideTxAction(t *testing.T) {
 			want: txDecision{Failed: true},
 		},
 		{
+			name: "canonical revert below confirmation depth is only mined",
+			input: txDecisionInput{
+				State: txStateSubmitted, Receipt: canonical(0, 10), ConfirmedTip: 8,
+				HasBroadcast: true, BroadcastAge: timeout, PendingNonce: nonce + 1, TxNonce: nonce, TxTimeout: timeout,
+			},
+			want: txDecision{Mined: true},
+		},
+		{
 			name: "noncanonical receipt regresses mined state",
 			input: txDecisionInput{
 				State: txStateMined, Receipt: nonCanonical(1, 10), ConfirmedTip: 8,

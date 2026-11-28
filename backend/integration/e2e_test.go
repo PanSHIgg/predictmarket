@@ -2,15 +2,18 @@ package integration
 
 import (
 	"context"
+	"encoding/hex"
 	"fmt"
 	"log"
 	"math/big"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -41,10 +44,7 @@ func setupEnv(t *testing.T) *e2eEnv {
 	if dbURL == "" || rpcURL == "" {
 		t.Skip("TEST_DATABASE_URL/TEST_RPC_URL not set")
 	}
-	manifestPath := os.Getenv("DEPLOYMENT_MANIFEST")
-	if manifestPath == "" {
-		manifestPath = "../.local/contracts/deployment.json"
-	}
+	manifestPath := resolveManifestPath()
 
 	// Real-chain tests across all packages serialize on a machine-wide lock:
 	// the chain is shared and reorgs in this suite rewind other packages'
@@ -158,7 +158,7 @@ func startWorker(t *testing.T, env *e2eEnv, ctx context.Context) {
 		RelayMaxGas:       3_000_000,
 	}
 	if cfg.ManifestPath == "" {
-		cfg.ManifestPath = "../.local/contracts/deployment.json"
+		cfg.ManifestPath = resolveManifestPath()
 	}
 	go func() {
 		if err := worker.Run(ctx, cfg, log.New(os.Stderr, "[worker] ", 0)); err != nil {
@@ -168,7 +168,7 @@ func startWorker(t *testing.T, env *e2eEnv, ctx context.Context) {
 }
 
 // provisionMarket creates a registered binary market and funds both users.
-func provisionMarket(t *testing.T, env *e2eEnv, seed byte) *testchain.CreatedMarket {
+func provisionMarket(t *testing.T, env *e2eEnv, seed uint64) *testchain.CreatedMarket {
 	t.Helper()
 	closeTime := uint64(time.Now().Add(2 * time.Hour).Unix())
 	market, err := env.harness.CreateBinaryMarket(env.actors.AdminKey, seed, closeTime, 500, env.actors.FeeReceiver)
@@ -231,7 +231,7 @@ func TestEndToEndSettlement(t *testing.T) {
 	env := setupEnv(t)
 	defer env.db.Close()
 
-	market := provisionMarket(t, env, byte(time.Now().UnixNano()))
+	market := provisionMarket(t, env, uint64(time.Now().UnixNano()))
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -329,15 +329,7 @@ func TestEndToEndSettlement(t *testing.T) {
 	if err != nil {
 		t.Fatalf("canonical tx logs: %v", err)
 	}
-	foundFill := false
-	for _, row := range logs {
-		if row.Address == exchangeLower(env) && row.Topics[0] != nil && len(row.Data) > 2 {
-			foundFill = true
-		}
-	}
-	if !foundFill {
-		t.Errorf("no canonical exchange logs indexed for settlement tx %s", result.TxHash)
-	}
+	assertOrderFill(t, env, logs, market, pair, result.TxHash)
 
 	// Result revisions are monotonic and end CONFIRMED.
 	var maxRevision int64
@@ -354,6 +346,77 @@ func TestEndToEndSettlement(t *testing.T) {
 
 func exchangeLower(env *e2eEnv) string {
 	return strings.ToLower(common.HexToAddress(env.manifest.Profiles["BINARY"].Exchange).Hex())
+}
+
+// resolveManifestPath walks up from the test working directory looking for
+// the deployment manifest, mirroring the worker's own resolution: the test
+// binary runs inside backend/integration, but the manifest lives at the
+// worktree root and tests must not depend on being invoked from a fixed dir.
+func resolveManifestPath() string {
+	if value := strings.TrimSpace(os.Getenv("DEPLOYMENT_MANIFEST")); value != "" {
+		return value
+	}
+	const fallback = ".local/contracts/deployment.json"
+	cwd, err := os.Getwd()
+	if err != nil {
+		return fallback
+	}
+	for dir := cwd; ; {
+		candidate := filepath.Join(dir, ".local", "contracts", "deployment.json")
+		if _, statErr := os.Stat(candidate); statErr == nil {
+			return candidate
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return fallback
+		}
+		dir = parent
+	}
+}
+
+// assertOrderFill proves the indexed log is the precise OrderFill event the
+// settlement should emit — not merely any exchange log: the indexed topics
+// must carry the market condition and both order hashes, and the ABI data
+// must decode to the exact kind, price tick, share count and fee.
+func assertOrderFill(t *testing.T, env *e2eEnv, logs []store.Log, market *testchain.CreatedMarket, pair *SignedPair, txHash string) {
+	t.Helper()
+	topic0 := strings.ToLower(crypto.Keccak256Hash([]byte("OrderFill(bytes32,bytes32,bytes32,uint8,uint8,uint256,uint256)")).Hex())
+	for _, row := range logs {
+		if row.Address != exchangeLower(env) || row.Topics[0] == nil || *row.Topics[0] != topic0 {
+			continue
+		}
+		wantTopics := map[int]string{
+			1: strings.ToLower(market.ConditionID.Hex()),
+			2: strings.ToLower(pair.Taker.OrderHash),
+			3: strings.ToLower(pair.Maker.OrderHash),
+		}
+		for index, want := range wantTopics {
+			if row.Topics[index] == nil || *row.Topics[index] != want {
+				t.Errorf("OrderFill topic%d: got %v want %s", index, row.Topics[index], want)
+			}
+		}
+		data, err := hex.DecodeString(strings.TrimPrefix(row.Data, "0x"))
+		if err != nil || len(data) != 128 {
+			t.Errorf("OrderFill data: len %d err %v, want 128 bytes", len(data), err)
+			return
+		}
+		word := func(i int) *big.Int { return new(big.Int).SetBytes(data[i*32 : (i+1)*32]) }
+		for i, check := range []struct {
+			name string
+			want int64
+		}{
+			{"kind(Mint=1)", 1},
+			{"yesPriceTick", 60},
+			{"shares", 6 * Unit},
+			{"feeAmount", 72000},
+		} {
+			if word(i).Cmp(big.NewInt(check.want)) != 0 {
+				t.Errorf("OrderFill %s: got %s want %d", check.name, word(i), check.want)
+			}
+		}
+		return
+	}
+	t.Errorf("no canonical OrderFill log indexed for settlement tx %s", txHash)
 }
 
 // rpcBlockNumber returns the chain head height.
@@ -419,7 +482,7 @@ func TestReorgRecovery(t *testing.T) {
 	env := setupEnv(t)
 	defer env.db.Close()
 
-	market := provisionMarket(t, env, byte(time.Now().UnixNano()+7))
+	market := provisionMarket(t, env, uint64(time.Now().UnixNano()+7))
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -524,6 +587,24 @@ func TestReorgRecovery(t *testing.T) {
 	final := history[len(history)-1]
 	if final.Status != store.ResultConfirmed {
 		t.Errorf("final status %s, want CONFIRMED", final.Status)
+	}
+
+	// Rebroadcast proof: the batch must own exactly one worker transaction row
+	// and its hash must be the original one. The hash covers every signed
+	// field (nonce, gas, calldata), so hash identity proves the worker resent
+	// the identical signed bytes rather than re-signing a replacement.
+	var txRows, distinctHashes, matchingHashes int
+	err = env.db.Pool.QueryRow(context.Background(),
+		`SELECT count(*), count(distinct lower(tx_hash)),
+			count(*) filter (where lower(tx_hash) = lower($3))
+		FROM worker_txs WHERE chain_id = $1 AND ref_id = $2`,
+		env.manifest.ChainID, intent.BatchID, mined.TxHash).Scan(&txRows, &distinctHashes, &matchingHashes)
+	if err != nil {
+		t.Fatalf("worker tx rows: %v", err)
+	}
+	if txRows == 0 || distinctHashes != 1 || matchingHashes != txRows {
+		t.Errorf("worker txs rows=%d distinctHashes=%d matching=%d, want one row reusing %s",
+			txRows, distinctHashes, matchingHashes, mined.TxHash)
 	}
 
 	// The settlement executed exactly once despite the reorg and rebroadcast.
