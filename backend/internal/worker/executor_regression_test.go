@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"crypto/ecdsa"
+	"errors"
 	"math/big"
 	"os"
 	"testing"
@@ -258,6 +259,153 @@ func TestTerminalSettlementResultRechecksCanonicalReceipt(t *testing.T) {
 	}
 	if latest != nil && latest.Status == store.ResultConfirmed {
 		t.Fatalf("terminal CONFIRMED result was persisted for a non-canonical receipt: %+v", latest)
+	}
+}
+
+// TestTerminalWriteSerializedWithCanonicalChainRollback reproduces the audit's
+// commit-order race exactly: receipt block 20 is at depth 2 while canonical
+// head is 22, terminal validation passes, and only then does a concurrent
+// chain mutation commit a head rollback to 21. Without mutual exclusion the
+// stale CONFIRMED revision commits after validation. With the chain-write
+// advisory lock the terminal transaction must instead wait for the mutation
+// and revalidate against confirmed tip 19, refusing the terminal write.
+func TestTerminalWriteSerializedWithCanonicalChainRollback(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	db := openWorkerRegressionDB(t, ctx)
+	defer db.Close()
+
+	const chainID = int64(31337)
+	key := regressionKey(t)
+	tx := signRegressionTx(t, chainID, key, 6)
+	blockHash := regressionHash(20)
+	for number := int64(20); number <= 22; number++ {
+		writeCanonicalRegressionBlock(t, ctx, db, chainID, number, regressionHash(byte(number)))
+	}
+	if err := store.UpsertReceipt(ctx, db.Pool, store.Receipt{
+		ChainID:           chainID,
+		TxHash:            tx.Hash().Hex(),
+		BlockNumber:       20,
+		BlockHash:         blockHash,
+		Status:            1,
+		GasUsed:           21_000,
+		EffectiveGasPrice: 1,
+	}); err != nil {
+		t.Fatalf("write receipt: %v", err)
+	}
+
+	exec := &executor{
+		db:                db,
+		chainID:           chainID,
+		chainIDBig:        big.NewInt(chainID),
+		pipeline:          pipelineSettlement,
+		confirmationDepth: 2,
+	}
+	result := store.SettlementResultRow{
+		BatchID:   "terminal-lock-race",
+		Status:    store.ResultConfirmed,
+		TxHash:    tx.Hash().Hex(),
+		BlockHash: blockHash,
+	}
+	expect := terminalReceiptExpectation{TxHash: result.TxHash, BlockHash: blockHash, Failed: false}
+
+	// The concurrent transaction models the indexer's canonical-chain write. It
+	// deliberately opens first and uses the chain-write advisory key reserved
+	// for this chain (the negative chain id), so a correct worker cannot enter
+	// its validation/write critical section until this rollback commits.
+	chainTx, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin concurrent chain rollback: %v", err)
+	}
+	defer func() { _ = chainTx.Rollback(context.Background()) }()
+	if _, err := chainTx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, -chainID); err != nil {
+		t.Fatalf("acquire model indexer chain-write lock: %v", err)
+	}
+	if _, err := chainTx.Exec(ctx, `UPDATE chain_blocks SET canonical = false
+		WHERE chain_id = $1 AND number = $2 AND hash = $3`, chainID, int64(22), regressionHash(22)); err != nil {
+		t.Fatalf("roll back canonical head inside model indexer transaction: %v", err)
+	}
+
+	validated := make(chan struct{})
+	allowAppend := make(chan struct{})
+	terminalDone := make(chan error, 1)
+	go func() {
+		terminalDone <- exec.writeTerminalResult(ctx, expect, func(ctx context.Context, q store.Querier, validate func() error) error {
+			if err := validate(); err != nil {
+				return err
+			}
+			close(validated)
+			select {
+			case <-allowAppend:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			return store.AppendSettlementResult(ctx, q, result)
+		})
+	}()
+
+	// In the vulnerable implementation validation completes while the rollback
+	// is still uncommitted. In the fixed implementation validation cannot even
+	// start: pg_locks shows the terminal transaction waiting for the advisory
+	// lock held by the model indexer transaction. Either observation pinpoints
+	// the ordering; the rollback is committed only after one of them is seen.
+	validatedBeforeRollback := false
+	lockWaitDetected := false
+	deadline := time.Now().Add(3 * time.Second)
+	for !validatedBeforeRollback && !lockWaitDetected {
+		select {
+		case err := <-terminalDone:
+			t.Fatalf("terminal write finished before the controlled rollback commit: %v", err)
+		case <-validated:
+			validatedBeforeRollback = true
+		default:
+		}
+		if !validatedBeforeRollback {
+			var waiters int
+			if err := db.Pool.QueryRow(ctx, `SELECT count(*) FROM pg_locks
+				WHERE locktype = 'advisory' AND NOT granted
+					AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`).Scan(&waiters); err != nil {
+				t.Fatalf("probe advisory lock waiters: %v", err)
+			}
+			lockWaitDetected = waiters != 0
+		}
+		if !validatedBeforeRollback && !lockWaitDetected {
+			if time.Now().After(deadline) {
+				t.Fatal("terminal write neither validated nor waited for the chain-write lock")
+			}
+			time.Sleep(2 * time.Millisecond)
+		}
+	}
+	t.Logf("controlled interleaving: validated_before_rollback=%v lock_wait_detected=%v", validatedBeforeRollback, lockWaitDetected)
+
+	if err := chainTx.Commit(ctx); err != nil {
+		t.Fatalf("commit concurrent head rollback: %v", err)
+	}
+	close(allowAppend)
+
+	var writeErr error
+	select {
+	case writeErr = <-terminalDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("terminal write did not finish after the chain rollback commit")
+	}
+	if writeErr == nil {
+		latest, readErr := store.LatestSettlementResult(ctx, db.Pool, result.BatchID)
+		if readErr != nil {
+			t.Fatalf("read settlement result after stale terminal commit: %v", readErr)
+		}
+		t.Fatalf("terminal CONFIRMED committed after head rollback fell below confirmation depth; latest=%+v validated_before_rollback=%v lock_wait_detected=%v",
+			latest, validatedBeforeRollback, lockWaitDetected)
+	}
+	if !errors.Is(writeErr, errTerminalReceiptStale) {
+		t.Fatalf("terminal write error=%v, want errTerminalReceiptStale after revalidating the rolled-back head", writeErr)
+	}
+	latest, err := store.LatestSettlementResult(ctx, db.Pool, result.BatchID)
+	if err != nil {
+		t.Fatalf("read settlement result: %v", err)
+	}
+	if latest != nil && latest.Status == store.ResultConfirmed {
+		t.Fatalf("stale terminal CONFIRMED result was persisted: %+v", latest)
 	}
 }
 
