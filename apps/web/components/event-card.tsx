@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { Clock } from "lucide-react";
+import { ArrowUpRight, Clock } from "lucide-react";
 import type { MarketEvent } from "@/lib/types";
 import { formatProb, relativeClose } from "@/lib/format";
 import { Badge } from "./ui";
@@ -8,14 +8,18 @@ import { Badge } from "./ui";
  * Event card on the markets list. The probability bar is the information
  * hierarchy: exact numbers in mono, sentiment color only inside the bar.
  */
-export function EventCard({ event, index }: { event: MarketEvent; index: number }) {
+export function EventCard({ event }: { event: MarketEvent }) {
   const binary = event.kind === "BINARY";
   const primary = event.markets[0];
+  const trading = event.status === "OPEN";
+  const resolved = event.status === "RESOLVED";
+  const winner = binary
+    ? primary?.resolution?.winningOutcome
+    : event.markets.find((m) => m.outcomeIndex === event.winningOutcomeIndex)?.outcomeLabel;
   return (
     <Link
       href={`/events/${event.eventId}`}
-      className="pressable hoverable-line group block rounded-xl border border-line bg-raised p-4 transition-colors hover:bg-overlay"
-      style={{ animation: `rise 260ms var(--ease-out-strong) ${Math.min(index, 8) * 45}ms both` }}
+      className="pressable hoverable-line group flex min-w-0 flex-col rounded-xl border border-line bg-raised p-4 hover:bg-overlay"
     >
       <div className="mb-2.5 flex items-center gap-2">
         <Badge tone={binary ? "accent" : "warn"}>{binary ? "Binary" : "NegRisk"}</Badge>
@@ -26,15 +30,25 @@ export function EventCard({ event, index }: { event: MarketEvent; index: number 
         </span>
       </div>
 
-      <h3 className="mb-3.5 line-clamp-2 min-h-10 text-[15px] leading-snug font-medium text-ink group-hover:text-white">
+      <h2 className="mb-3.5 line-clamp-2 min-h-10 text-[15px] leading-snug font-medium text-ink group-hover:text-white">
         {event.title}
-      </h3>
+      </h2>
 
-      {binary && primary ? (
-        <BinaryProbability yesTick={primary.yesPriceTick} status={event.status} />
+      {resolved ? (
+        <p className="text-sm text-ink-2">{winner ? <>Winner: <span className="text-ink">{winner}</span></> : "Payouts published"}</p>
+      ) : !trading ? (
+        <p className="text-sm text-ink-2">Trading closed. Follow the result in Resolution.</p>
+      ) : binary && primary ? (
+        <BinaryProbability yesTick={primary.yesPriceTick} />
       ) : (
         <OutcomeRows event={event} />
       )}
+      <div className="mt-auto pt-4">
+        <div className="flex items-center justify-between gap-2 border-t border-line pt-3 text-xs font-medium text-ink-2 group-hover:text-ink">
+          {resolved ? "View outcome" : trading ? "Trade market" : "Follow resolution"}
+          <ArrowUpRight size={14} aria-hidden />
+        </div>
+      </div>
     </Link>
   );
 }
@@ -45,7 +59,7 @@ function StatusBadge({ status }: { status: MarketEvent["status"] }) {
   return <Badge tone="neutral">Resolved</Badge>;
 }
 
-function BinaryProbability({ yesTick, status }: { yesTick?: number; status: MarketEvent["status"] }) {
+function BinaryProbability({ yesTick }: { yesTick?: number }) {
   if (yesTick === undefined) {
     return <div className="text-xs text-ink-3">No quotes yet — be the first maker</div>;
   }
@@ -67,7 +81,6 @@ function BinaryProbability({ yesTick, status }: { yesTick?: number; status: Mark
         <span>Yes {yes}¢</span>
         <span>No {no}¢</span>
       </div>
-      {status !== "OPEN" && <div className="mt-1 text-[11px] text-ink-3">trading closed — awaiting resolution</div>}
     </div>
   );
 }

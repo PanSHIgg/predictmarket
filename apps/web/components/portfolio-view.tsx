@@ -1,13 +1,15 @@
 "use client";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ArrowUpRight } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 import { toast } from "sonner";
 import { getApiClient } from "@/lib/client";
 import { formatProb, formatShares, formatTick, formatUsd, shortAddress, shortHash } from "@/lib/format";
-import { getPositionOps } from "@/lib/position-ops";
-import { SIDE_BUY, type Fill, type Market, type Position } from "@/lib/types";
+import { eventHref } from "@/lib/market-entry";
+import { mergeablePairs } from "@/lib/position-ops";
+import { SIDE_BUY, type Fill } from "@/lib/types";
 import { useWallet } from "@/lib/wallet";
 import { Badge, Button, SegmentedControl, Skeleton, Spinner } from "./ui";
 
@@ -19,26 +21,30 @@ type Tab = "positions" | "orders" | "fills";
  * merged — they are separate funding sources by design.
  */
 export function PortfolioView() {
-  const { status, connect } = useWallet();
+  const { status } = useWallet();
   const signedIn = status === "signed-in";
   const [tab, setTab] = useState<Tab>("positions");
 
   if (!signedIn) {
     return (
-      <div className="mx-auto mt-24 max-w-sm text-center">
-        <h1 className="mb-2 text-xl font-semibold text-ink">Portfolio</h1>
-        <p className="mb-5 text-sm text-ink-2">Connect and sign in with your wallet to see positions, orders and fills.</p>
-        <Button onClick={connect}>Connect wallet</Button>
+      <div className="mx-auto mt-12 max-w-sm text-center sm:mt-24">
+        <h1 className="mb-2 text-3xl font-semibold tracking-tight text-ink">Portfolio</h1>
+        <p className="mb-4 text-sm text-ink-2">Sign in from the header to manage your shares, open orders and payouts.</p>
+        <Link href="/" className="text-sm font-medium text-accent-hover hover:text-ink">Browse markets</Link>
       </div>
     );
   }
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-xl font-semibold tracking-tight text-ink">Portfolio</h1>
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <h1 className="text-3xl font-semibold tracking-tight text-ink sm:text-4xl">Portfolio</h1>
+          <p className="mt-2 text-sm text-ink-2">Shares, payouts and trading activity by account.</p>
+        </div>
         <SegmentedControl<Tab>
-          className="w-72"
+          className="w-full sm:w-72"
+          label="Portfolio view"
           options={[
             { value: "positions", label: "Positions" },
             { value: "orders", label: "Orders" },
@@ -60,8 +66,9 @@ export function PortfolioView() {
 
 function AccountStrip() {
   const api = getApiClient();
-  const { data: wallet } = useQuery({ queryKey: ["wallet-info"], queryFn: () => api.walletInfo() });
-  const { data: accounts } = useQuery({ queryKey: ["positions"], queryFn: () => api.positions() });
+  const { address } = useWallet();
+  const { data: wallet } = useQuery({ queryKey: ["wallet-info", address], queryFn: () => api.walletInfo() });
+  const { data: accounts } = useQuery({ queryKey: ["positions", address], queryFn: () => api.positions() });
 
   return (
     <div className="grid gap-3 sm:grid-cols-2">
@@ -102,92 +109,68 @@ function AccountStrip() {
 
 function PositionsTable() {
   const api = getApiClient();
-  const queryClient = useQueryClient();
-  const { data, isLoading } = useQuery({ queryKey: ["positions"], queryFn: () => api.positions() });
-
-  // merge burns min(yes, no) pairs back into collateral; redeem pays winning
-  // shares $1 each. both are direct wallet→CTF calls in the real system.
-  const act = useMutation({
-    mutationFn: async (action: { kind: "merge" | "redeem"; position: Position }) => {
-      const p = action.position;
-      // mock ops key off marketId alone; the chain implementation will read
-      // the full market (token ids, condition) from the deployment config
-      const market = { marketId: p.marketId, status: "CLOSED" } as Market;
-      const ops = getPositionOps();
-      if (action.kind === "merge") {
-        const pairUnits = BigInt(p.yesShares) < BigInt(p.noShares) ? BigInt(p.yesShares) : BigInt(p.noShares);
-        await ops.merge(market, pairUnits);
-        return { merged: pairUnits, paid: undefined as bigint | undefined };
-      }
-      const paid = await ops.redeem(market);
-      return { merged: undefined as bigint | undefined, paid };
-    },
-    onSuccess: (result, action) => {
-      if (action.kind === "merge") {
-        toast.success("Positions merged", { description: `${formatShares(result.merged!)} pairs back to ${formatUsd(result.merged!)} collateral` });
-      } else {
-        toast.success("Redeemed", { description: `${formatUsd(result.paid!)} paid out to your collateral balance` });
-      }
-      queryClient.invalidateQueries({ queryKey: ["positions"] });
-    },
-    onError: (e) => toast.error("Operation failed", { description: e instanceof Error ? e.message : "unknown error" }),
-  });
+  const { address } = useWallet();
+  const { data, isLoading, isError, refetch } = useQuery({ queryKey: ["positions", address], queryFn: () => api.positions() });
 
   if (isLoading) return <Skeleton className="h-48" />;
-  const positions = data?.flatMap((a) => a.positions) ?? [];
-  if (positions.length === 0) return <EmptyTable copy="No positions yet — confirmed fills settle into positions here." />;
+  if (isError) {
+    return (
+      <div role="alert" className="rounded-xl border border-line bg-raised p-5">
+        <p className="text-sm text-ink-2">Positions could not load.</p>
+        <Button className="mt-3" variant="outline" size="sm" onClick={() => refetch()}>Retry</Button>
+      </div>
+    );
+  }
+  const accounts = data?.filter((a) => a.positions.length > 0) ?? [];
+  if (accounts.length === 0) {
+    return (
+      <section className="rounded-xl border border-line bg-raised px-5 py-8">
+        <h2 className="font-semibold text-ink">No shares to manage</h2>
+        <p className="mt-1 text-sm text-ink-2">Confirmed trades and splits appear here.</p>
+        <Link href="/" className="mt-3 inline-flex text-sm font-medium text-accent-hover hover:text-ink">Browse markets</Link>
+      </section>
+    );
+  }
 
   return (
-    <section className="overflow-hidden rounded-xl border border-line bg-raised">
-      <table className="w-full text-[13px]">
-        <thead>
-          <tr className="border-b border-line text-left text-[11px] text-ink-3">
-            <th className="px-4 py-2 font-medium">Market</th>
-            <th className="py-2 font-medium">Outcome</th>
-            <th className="py-2 text-right font-medium">Yes shares</th>
-            <th className="py-2 text-right font-medium">No shares</th>
-            <th className="py-2 text-right font-medium">Mark</th>
-            <th className="px-4 py-2 text-right font-medium">Actions</th>
-          </tr>
-        </thead>
-        <tbody>
-          {positions.map((p) => {
-            const mergeable = BigInt(p.yesShares) > 0n && BigInt(p.noShares) > 0n;
-            return (
-              <tr key={p.marketId} className="border-b border-line/60 last:border-0">
-                <td className="max-w-72 px-4 py-2.5">
-                  <Link href={`/events/${p.eventId}`} className="line-clamp-1 text-ink hover:text-accent-hover">
-                    {p.eventTitle}
-                  </Link>
-                </td>
-                <td className="py-2.5 text-ink-2">{p.outcomeLabel}</td>
-                <td className="tnum py-2.5 text-right text-yes">{formatShares(p.yesShares)}</td>
-                <td className="tnum py-2.5 text-right text-no">{formatShares(p.noShares)}</td>
-                <td className="tnum py-2.5 text-right text-ink-2">
-                  {p.yesPriceTick !== undefined ? formatProb(p.yesPriceTick) : "—"}
-                </td>
-                <td className="px-4 py-2.5">
-                  <div className="flex items-center justify-end gap-1.5">
-                    {mergeable && (
-                      <Button size="sm" variant="ghost" disabled={act.isPending} onClick={() => act.mutate({ kind: "merge", position: p })}>
-                        Merge
-                      </Button>
-                    )}
-                    {p.redeemable && (
-                      <Button size="sm" variant="yes" disabled={act.isPending} onClick={() => act.mutate({ kind: "redeem", position: p })}>
-                        {act.isPending ? <Spinner /> : null}
-                        Redeem
-                      </Button>
-                    )}
-                    {!mergeable && !p.redeemable && <span className="text-xs text-ink-3">—</span>}
+    <div className="space-y-4">
+      {accounts.map((account) => (
+        <section key={account.account} className="rounded-xl border border-line bg-raised">
+          <h2 className="flex flex-wrap items-baseline gap-2 border-b border-line px-4 py-3 text-sm font-medium text-ink">
+            {account.accountKind === "EOA" ? "Wallet positions" : "Smart account positions"}
+            <span className="tnum text-xs font-normal text-ink-2">{shortAddress(account.account)}</span>
+          </h2>
+          <ul className="divide-y divide-line">
+            {account.positions.map((position) => {
+              const pairs = mergeablePairs(position);
+              return (
+                <li key={position.marketId} className="grid gap-3 px-4 py-4 md:grid-cols-[minmax(0,1fr)_auto_8rem] md:items-center md:gap-5">
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium wrap-anywhere text-ink">{position.eventTitle}</p>
+                    <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-ink-2">
+                      <span className="wrap-anywhere">{position.outcomeLabel}</span>
+                      {position.redeemable ? <Badge tone="yes">Payout available</Badge> : pairs > 0n && <Badge>{formatShares(pairs)} pairs available</Badge>}
+                    </div>
                   </div>
-                </td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-    </section>
+                  <dl className="flex flex-wrap gap-x-6 gap-y-1 text-xs">
+                    <div><dt className="text-ink-2">Yes shares</dt><dd className="tnum text-yes">{formatShares(position.yesShares)}</dd></div>
+                    <div><dt className="text-ink-2">No shares</dt><dd className="tnum text-no">{formatShares(position.noShares)}</dd></div>
+                    {position.yesPriceTick !== undefined && (
+                      <div><dt className="text-ink-2">Yes mark</dt><dd className="tnum text-ink">{formatProb(position.yesPriceTick)}</dd></div>
+                    )}
+                  </dl>
+                  <Link href={eventHref(position.eventId, "positions", position.marketId)} className={`pressable inline-flex min-h-10 w-fit items-center gap-1.5 rounded-md border px-3 text-[13px] font-medium whitespace-nowrap ${
+                    position.redeemable ? "border-yes/30 bg-yes/10 text-yes hover:bg-yes/20" : "border-line-strong text-ink-2 hover:bg-hover hover:text-ink"
+                  }`}>
+                    {position.redeemable ? "View payout" : "Manage shares"} <ArrowUpRight size={13} aria-hidden />
+                  </Link>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      ))}
+    </div>
   );
 }
 

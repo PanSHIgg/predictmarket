@@ -83,6 +83,13 @@ body {
   border-color: var(--color-line);
 }
 
+.market-heading {
+  background:
+    radial-gradient(ellipse at 100% 30%, var(--color-accent-soft), transparent 65%),
+    repeating-linear-gradient(90deg, transparent 0 35px, color-mix(in srgb, var(--color-line) 45%, transparent) 35px 36px),
+    var(--color-raised);
+}
+
 ::selection {
   background: color-mix(in srgb, var(--color-accent) 32%, transparent);
 }

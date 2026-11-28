@@ -17,8 +17,11 @@ export default function RootLayout({ children }: { children: ReactNode }) {
     <html lang="en">
       <body>
         <Providers>
+          <a href="#main-content" className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded-md focus:bg-overlay focus:px-4 focus:py-2">
+            Skip to content
+          </a>
           <Header />
-          <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6">{children}</main>
+          <main id="main-content" tabIndex={-1} className="mx-auto max-w-7xl scroll-mt-28 px-4 py-6 sm:px-6">{children}</main>
         </Providers>
         <Toaster
           theme="dark"

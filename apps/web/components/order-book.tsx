@@ -171,6 +171,7 @@ export function OrderBook({
         <h2 className="text-[13px] font-medium text-ink-2">Order book</h2>
         <SegmentedControl
           className="w-32"
+          label="Order book outcome"
           options={[
             { value: "YES", label: "Yes" },
             { value: "NO", label: "No" },
@@ -197,7 +198,7 @@ export function OrderBook({
             cumulative={cum}
             maxSize={rows.maxSize}
             flashing={flashes.has(`${view === "YES" ? "ASK" : "BID"}:${view === "YES" ? tick : 100 - tick}`)}
-            onClick={() => onSelectPrice?.(view, tick)}
+            onClick={onSelectPrice && (() => onSelectPrice(view, tick))}
           />
         ))}
 
@@ -217,7 +218,7 @@ export function OrderBook({
             cumulative={cum}
             maxSize={rows.maxSize}
             flashing={flashes.has(`${view === "YES" ? "BID" : "ASK"}:${view === "YES" ? tick : 100 - tick}`)}
-            onClick={() => onSelectPrice?.(view, tick)}
+            onClick={onSelectPrice && (() => onSelectPrice(view, tick))}
           />
         ))}
         {rows.bids.length === 0 && rows.asks.length === 0 && (
@@ -253,6 +254,7 @@ function LevelRow({
     <button
       type="button"
       onClick={onClick}
+      disabled={!onClick}
       className={`group relative grid grid-cols-[64px_1fr_1fr] items-center gap-x-3 rounded px-2 py-[5px] text-left transition-colors ${
         flashing ? (bid ? "animate-flash-yes" : "animate-flash-no") : ""
       }`}

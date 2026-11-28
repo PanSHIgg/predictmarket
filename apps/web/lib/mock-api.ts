@@ -163,12 +163,14 @@ export function mockDispute(market: Market): void {
 export function mockResolve(market: Market): void {
   const resolution = resolutionFor(market);
   if (resolution.phase !== "PROPOSED") throw new Error("no proposal to resolve");
+  const outcome = resolution.proposedOutcome;
+  if (outcome !== "YES" && outcome !== "NO") throw new Error("no supported outcome to resolve");
   if (resolution.livenessEndsAt && Date.parse(resolution.livenessEndsAt) > Date.now()) {
     throw new Error("liveness window still open");
   }
   state.resolutions.set(market.marketId, {
     phase: "RESOLVED",
-    winningOutcome: resolution.proposedOutcome ?? "YES",
+    winningOutcome: outcome,
   });
 }
 
@@ -237,23 +239,28 @@ function requireSession(): string {
   return state.sessionWallet;
 }
 
-function cloneEvent(e: MarketEvent): MarketEvent {
-  return { ...e, markets: e.markets.map((m) => ({ ...m })) };
+function marketView(market: Market): Market {
+  const resolution = resolutionFor(market);
+  return {
+    ...market,
+    status: resolution.phase === "RESOLVED" ? "RESOLVED" : market.status,
+    resolution,
+    yesPriceTick: bookStateFor(market).mid,
+  };
+}
+
+function eventView(event: MarketEvent): MarketEvent {
+  const markets = event.markets.map(marketView);
+  const status = markets.every((m) => m.status === "RESOLVED") ? "RESOLVED" : event.status;
+  return { ...event, status, markets };
 }
 
 export class MockApiClient implements ApiClient {
   async listEvents(filter?: { kind?: string; status?: string }): Promise<EventsPage> {
     await latency();
-    let events = MOCK_EVENTS.map(cloneEvent);
+    let events = MOCK_EVENTS.map(eventView);
     if (filter?.kind) events = events.filter((e) => e.kind === filter.kind);
     if (filter?.status) events = events.filter((e) => e.status === filter.status);
-    for (const e of events) {
-      for (const m of e.markets) {
-        const s = bookStateFor(findMarket(m.marketId)!);
-        m.yesPriceTick = s.mid;
-        m.resolution = resolutionFor(m);
-      }
-    }
     return { events };
   }
 
@@ -261,20 +268,14 @@ export class MockApiClient implements ApiClient {
     await latency(80);
     const e = MOCK_EVENTS.find((x) => x.eventId === eventId);
     if (!e) throw new ApiRequestError("EVENT_NOT_FOUND", "no such event", 404);
-    const copy = cloneEvent(e);
-    for (const m of copy.markets) {
-      const s = bookStateFor(findMarket(m.marketId)!);
-      m.yesPriceTick = s.mid;
-      m.resolution = resolutionFor(m);
-    }
-    return copy;
+    return eventView(e);
   }
 
   async getMarket(marketId: string): Promise<Market> {
     await latency(60);
     const m = findMarket(marketId);
     if (!m) throw new ApiRequestError("MARKET_NOT_FOUND", "no such market", 404);
-    return { ...m, resolution: resolutionFor(m) };
+    return marketView(m);
   }
 
   async getBook(conditionId: string): Promise<Book> {

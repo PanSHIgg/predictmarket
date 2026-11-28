@@ -1,34 +1,50 @@
+"use client";
+
 import Link from "next/link";
+import { usePathname } from "next/navigation";
+import { isMockMode } from "@/lib/client";
 import { ConnectButton } from "./connect-button";
 
+const destinations = [
+  { href: "/", label: "Markets" },
+  { href: "/portfolio", label: "Portfolio" },
+  { href: "/market-setup", label: "Market setup" },
+];
+
 export function Header() {
+  const pathname = usePathname();
   return (
-    <header className="sticky top-0 z-40 border-b border-line bg-base/80 backdrop-blur-md">
-      <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-6 px-4 sm:px-6">
-        <div className="flex items-center gap-8">
-          <Link href="/" className="pressable flex items-center gap-2.5">
-            <Logo />
-            <span className="text-[15px] font-semibold tracking-tight text-ink">PredictMarket</span>
-          </Link>
-          <nav className="hidden items-center gap-1 sm:flex">
-            <NavLink href="/">Markets</NavLink>
-            <NavLink href="/portfolio">Portfolio</NavLink>
-          </nav>
+    <header className="sticky top-0 z-40 border-b border-line bg-base/95 backdrop-blur-md">
+      <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-x-3 px-4 sm:px-6 md:gap-x-7">
+        <Link href="/" className="pressable flex h-14 items-center gap-2.5">
+          <Logo />
+          <span className="text-[15px] font-semibold tracking-tight text-ink">PredictMarket</span>
+        </Link>
+        <nav aria-label="Main navigation" className="order-last flex basis-full items-center gap-1 md:order-none md:mr-auto md:basis-auto">
+          {destinations.map(({ href, label }) => {
+            const active = pathname === href || (href === "/" && pathname.startsWith("/events/"));
+            return (
+              <Link
+                key={href}
+                href={href}
+                aria-current={active ? (pathname === href ? "page" : "location") : undefined}
+                className={`flex min-h-11 items-center border-b-2 px-3 text-[13px] font-medium transition-colors md:min-h-14 ${
+                  active ? "border-accent text-ink" : "border-transparent text-ink-2 hover:text-ink"
+                }`}
+              >
+                {label}
+              </Link>
+            );
+          })}
+        </nav>
+        <div className="flex items-center gap-3">
+          {isMockMode() && (
+            <span className="tnum hidden text-[10px] tracking-wider text-warn uppercase lg:inline">Demo mode</span>
+          )}
+          <ConnectButton />
         </div>
-        <ConnectButton />
       </div>
     </header>
-  );
-}
-
-function NavLink({ href, children }: { href: string; children: string }) {
-  return (
-    <Link
-      href={href}
-      className="pressable hoverable rounded-md px-3 py-1.5 text-[13.5px] font-medium text-ink-2 hover:text-ink"
-    >
-      {children}
-    </Link>
   );
 }
 

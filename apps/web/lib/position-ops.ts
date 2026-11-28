@@ -1,4 +1,4 @@
-import type { Market } from "./types";
+import type { Market, Position } from "./types";
 import { isMockMode } from "./client";
 import {
   mockDispute,
@@ -24,6 +24,18 @@ export interface PositionOps {
   proposeResolution(market: Market, outcome: "YES" | "NO"): Promise<void>;
   disputeResolution(market: Market): Promise<void>;
   resolveMarket(market: Market): Promise<void>;
+}
+
+export function freeBalance(total: string, reserved: string): bigint {
+  const free = BigInt(total) - BigInt(reserved);
+  return free > 0n ? free : 0n;
+}
+
+export function mergeablePairs(position?: Position): bigint {
+  if (!position) return 0n;
+  const yes = freeBalance(position.yesShares, position.reservedYesShares);
+  const no = freeBalance(position.noShares, position.reservedNoShares);
+  return yes < no ? yes : no;
 }
 
 const latency = (ms = 160) => new Promise((r) => setTimeout(r, ms));

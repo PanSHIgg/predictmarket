@@ -32,7 +32,11 @@ export function ConnectButton() {
   if (status !== "signed-in" || !address) {
     return (
       <div ref={ref} className="relative flex items-center gap-2">
-        {error && <span className="max-w-56 truncate text-xs text-no">{error}</span>}
+        {error && !open && (
+          <span role="alert" className="absolute top-full right-0 z-50 mt-2 w-56 rounded-md border border-no/30 bg-overlay p-2 text-xs text-no">
+            {error}
+          </span>
+        )}
         {hasInjected && (
           <Button size="sm" onClick={connect} disabled={busy}>
             {busy ? <Spinner /> : <Wallet size={14} />}
@@ -42,6 +46,7 @@ export function ConnectButton() {
         <button
           onClick={() => setOpen(open === "test" ? null : "test")}
           disabled={busy}
+          aria-expanded={open === "test"}
           className={`pressable flex h-8 items-center gap-1.5 rounded-md border px-3 text-[13px] font-medium ${
             hasInjected
               ? "border-line bg-transparent text-ink-2 hover:bg-hover hover:text-ink"
@@ -49,7 +54,7 @@ export function ConnectButton() {
           }`}
         >
           {busy && !hasInjected ? <Spinner /> : <FlaskConical size={13} />}
-          Test account
+          <span className={hasInjected ? "sr-only sm:not-sr-only" : undefined}>Test account</span>
           <ChevronDown size={12} className={`transition-transform duration-150 ${open === "test" ? "rotate-180" : ""}`} />
         </button>
         {open === "test" && (

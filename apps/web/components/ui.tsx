@@ -82,12 +82,14 @@ export function SegmentedControl<T extends string>({
   value,
   onChange,
   className,
+  label,
   tone,
 }: {
   options: Array<{ value: T; label: ReactNode }>;
   value: T;
   onChange: (v: T) => void;
   className?: string;
+  label?: string;
   tone?: (v: T) => "yes" | "no" | "neutral";
 }) {
   const index = Math.max(
@@ -96,11 +98,11 @@ export function SegmentedControl<T extends string>({
   );
   const t = tone?.(value) ?? "neutral";
   return (
-    <div className={clsx("relative grid auto-cols-fr grid-flow-col rounded-lg border border-line bg-base p-0.5", className)}>
+    <div role="group" aria-label={label} className={clsx("relative grid auto-cols-fr grid-flow-col rounded-lg border border-line bg-base p-0.5", className)}>
       <div
         aria-hidden
         className={clsx(
-          "absolute inset-y-0.5 rounded-[7px] transition-transform duration-200 [transition-timing-function:var(--ease-out-strong)]",
+          "absolute inset-y-0.5 rounded-[7px] transition-transform duration-200 [transition-timing-function:var(--ease-out-strong)] motion-reduce:transition-none",
           t === "yes" && "bg-yes/15",
           t === "no" && "bg-no/15",
           t === "neutral" && "bg-overlay",
@@ -118,6 +120,7 @@ export function SegmentedControl<T extends string>({
           <button
             key={o.value}
             type="button"
+            aria-pressed={active}
             onClick={() => onChange(o.value)}
             className={clsx(
               "relative z-10 h-8 rounded-[7px] text-[13px] font-medium transition-colors duration-150",

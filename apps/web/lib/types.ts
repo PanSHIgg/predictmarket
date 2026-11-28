@@ -198,14 +198,17 @@ export interface PlaceOrderResult {
  * liveness window (PROPOSED) which a dispute can interrupt; RESOLVED means the
  * adapter has written payouts on-chain and redemptions are real.
  */
-export type ResolutionPhase = "TRADING" | "AWAITING_PROPOSAL" | "PROPOSED" | "DISPUTED" | "RESOLVED";
+export type ResolutionPhase = "TRADING" | "AWAITING_PROPOSAL" | "PROPOSED" | "DISPUTED" | "AWAITING_FINALIZATION" | "RESOLVED";
 
 export interface Resolution {
   phase: ResolutionPhase;
   /** Outcome of the pending proposal while PROPOSED/DISPUTED. */
-  proposedOutcome?: "YES" | "NO";
+  proposedOutcome?: "YES" | "NO" | "UNKNOWN";
   /** Final outcome once RESOLVED. */
   winningOutcome?: "YES" | "NO";
   /** End of the optimistic liveness window while PROPOSED. */
   livenessEndsAt?: string;
+  /** Confirmed payout weights, not cash amounts. */
+  yesPayout?: string;
+  noPayout?: string;
 }
