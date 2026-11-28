@@ -1,0 +1,164 @@
+@import "tailwindcss";
+
+/*
+ * PredictMarket design system — "terminal-grade precision, consumer-grade polish"
+ * Dark trading terminal: deep blue-black surfaces, slate-tinted hairlines,
+ * indigo interaction accent, emerald/rose reserved strictly for market sentiment.
+ */
+@theme {
+  /* surfaces */
+  --color-base: #0b0e14;
+  --color-raised: #12161f;
+  --color-overlay: #1a1f2b;
+  --color-hover: #212839;
+  --color-line: #232b3c;
+  --color-line-strong: #33405a;
+
+  /* text */
+  --color-ink: #eceef4;
+  --color-ink-2: #98a1b3;
+  --color-ink-3: #5d6679;
+
+  /* interaction accent */
+  --color-accent: #6478ff;
+  --color-accent-hover: #7d8dff;
+  --color-accent-soft: #6478ff2e;
+
+  /* market sentiment — never use for plain interaction */
+  --color-yes: #35d09b;
+  --color-yes-deep: #1d7f5e;
+  --color-no: #f46c72;
+  --color-no-deep: #a03c46;
+  --color-warn: #e5b567;
+
+  /* type */
+  --font-sans: "Inter Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono Variable", ui-monospace, "SF Mono", "Cascadia Mono", monospace;
+
+  /* motion — custom curves, built-in CSS easings are too weak */
+  --ease-out-strong: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out-strong: cubic-bezier(0.77, 0, 0.175, 1);
+
+  --animate-flash-yes: flash-yes 480ms var(--ease-out-strong);
+  --animate-flash-no: flash-no 480ms var(--ease-out-strong);
+  --animate-rise: rise 240ms var(--ease-out-strong);
+}
+
+@keyframes flash-yes {
+  from { background-color: color-mix(in srgb, var(--color-yes) 22%, transparent); }
+  to { background-color: transparent; }
+}
+@keyframes flash-no {
+  from { background-color: color-mix(in srgb, var(--color-no) 22%, transparent); }
+  to { background-color: transparent; }
+}
+@keyframes rise {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+html {
+  color-scheme: dark;
+}
+
+body {
+  background: var(--color-base);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+/* numbers that must align use the mono font; tabular by construction */
+.tnum {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+}
+
+/* hairline dividers read as structure, not decoration */
+.hairline {
+  border-color: var(--color-line);
+}
+
+.market-heading {
+  background:
+    radial-gradient(ellipse at 100% 30%, var(--color-accent-soft), transparent 65%),
+    repeating-linear-gradient(90deg, transparent 0 35px, color-mix(in srgb, var(--color-line) 45%, transparent) 35px 36px),
+    var(--color-raised);
+}
+
+::selection {
+  background: color-mix(in srgb, var(--color-accent) 32%, transparent);
+}
+
+/* ---- shared interaction contracts ---- */
+
+/* every pressable element confirms the press instantly */
+.pressable {
+  transition: transform 160ms var(--ease-out-strong), background-color 160ms ease,
+    border-color 160ms ease, color 160ms ease, opacity 160ms ease;
+}
+.pressable:active {
+  transform: scale(0.97);
+}
+
+/* hover is a mouse affordance; never sticky on touch */
+@media (hover: hover) and (pointer: fine) {
+  .hoverable:hover {
+    background-color: var(--color-hover);
+  }
+  .hoverable-line:hover {
+    border-color: var(--color-line-strong);
+  }
+}
+
+/* focus ring: visible keyboard navigation, invisible for mouse clicks */
+:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--color-accent) 70%, transparent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+/* thin scrollbars that stay out of the way */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-line-strong) transparent;
+}
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+*::-webkit-scrollbar-thumb {
+  background: var(--color-line-strong);
+  border-radius: 4px;
+}
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* numeric inputs: hide spinners, steppers are built deliberately */
+input[type="number"]::-webkit-outer-spin-button,
+input[type="number"]::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+input[type="number"] {
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
+
+/* staggered entrance for lists — decorative, never blocks interaction */
+.stagger-in {
+  animation: rise 240ms var(--ease-out-strong) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stagger-in,
+  .pressable {
+    animation: none;
+    transition-duration: 0.01ms;
+  }
+}
