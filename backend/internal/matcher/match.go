@@ -130,6 +130,20 @@ func (e *Engine) applyPlace(cmd Command, book *orderBook, ctx *commandContext, o
 		return
 	}
 
+	// The level cap applies to the exact residual that can rest, not to the
+	// full signed size. In particular a fully consumed taker does not consume
+	// depth capacity merely because it might later be restored; restoration is
+	// a separate writer input and is cap-checked at settlement finality. The
+	// check is still admission-time and atomic: collectFills is read-only, and
+	// no hash, intent, custody, or queue state has been consumed yet.
+	if (p.TimeInForce == GTC || p.TimeInForce == GTD) && matchedShares < p.Shares {
+		restingShares := p.Shares - matchedShares
+		if !book.canAddDepth(taker.normSide, taker.normTick, restingShares) {
+			out.Rejected = RejectLevelFull
+			return
+		}
+	}
+
 	// From here the order is accepted, even when it closes immediately as a
 	// no-fill FAK. Its hash is therefore consumed permanently.
 	e.orders[taker.orderHash] = taker

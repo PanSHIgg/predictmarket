@@ -6,7 +6,8 @@ import (
 )
 
 // priceLevel is one normalized tick's FIFO queue. unmatched is the exact
-// internal book depth and includes frozen shares. activeUnmatched excludes
+// internal book depth and includes frozen shares; it is bounded by
+// MaxLevelShares so int64 arithmetic cannot wrap. activeUnmatched excludes
 // frozen orders. Both aggregates are accounting indexes only: matchability is
 // determined by activeQueue so an aggregate can never hide real liquidity.
 type priceLevel struct {
@@ -46,12 +47,28 @@ func activeContribution(o *orderState) int64 {
 	return o.unmatched
 }
 
+// canAddDepth reports whether shares can be added to one level without
+// crossing MaxLevelShares. The subtraction form avoids overflow even if the
+// input share count is close to the cap; positive inputs are SizeStep-aligned
+// by admission and restore validation.
+func (b *orderBook) canAddDepth(side BookSide, tick uint8, shares int64) bool {
+	if shares <= 0 {
+		return true
+	}
+	lvl := b.level(side, tick)
+	if lvl.unmatched < 0 || lvl.unmatched > MaxLevelShares {
+		return false
+	}
+	return shares <= MaxLevelShares-lvl.unmatched
+}
+
 // mutateOrder applies fn to o and incrementally maintains both depth and
 // active-liquidity aggregates at the order's fixed normalized price level. It
-// returns the depth delta, which is what BookDelta tracks. Valid writer input
-// is economically bounded, so exact int64 aggregate arithmetic cannot
-// overflow; saturation is deliberately avoided because it loses information
-// that later expirations cannot reconstruct.
+// returns the depth delta, which is what BookDelta tracks. Admission and
+// positive-restore validation bound every level by MaxLevelShares, so exact
+// int64 aggregate arithmetic cannot overflow. The invariant checks panic only
+// for an internal accounting bug or corrupted in-memory state; rejecting valid
+// input must happen before mutation with a stable reason code, never here.
 func (b *orderBook) mutateOrder(o *orderState, fn func()) int64 {
 	lvl := b.level(o.normSide, o.normTick)
 	beforeDepth := depthContribution(o)
@@ -61,14 +78,25 @@ func (b *orderBook) mutateOrder(o *orderState, fn func()) int64 {
 	afterDepth := depthContribution(o)
 	afterActive := activeContribution(o)
 	afterIndexed := isActiveOrder(o)
-	lvl.unmatched += afterDepth - beforeDepth
-	lvl.activeUnmatched += afterActive - beforeActive
+	depthDelta := afterDepth - beforeDepth
+	activeDelta := afterActive - beforeActive
+	if depthDelta > 0 && (lvl.unmatched < 0 || lvl.unmatched > MaxLevelShares-depthDelta) {
+		panic("matcher: level depth cap invariant violated")
+	}
+	if activeDelta > 0 && (lvl.activeUnmatched < 0 || lvl.activeUnmatched > MaxLevelShares-activeDelta) {
+		panic("matcher: active depth cap invariant violated")
+	}
+	lvl.unmatched += depthDelta
+	lvl.activeUnmatched += activeDelta
+	if lvl.unmatched < 0 || lvl.unmatched > MaxLevelShares || lvl.activeUnmatched < 0 || lvl.activeUnmatched > lvl.unmatched {
+		panic("matcher: level aggregate invariant violated")
+	}
 	if beforeIndexed && !afterIndexed {
 		b.removeActive(o)
 	} else if !beforeIndexed && afterIndexed {
 		b.insertActive(o)
 	}
-	return afterDepth - beforeDepth
+	return depthDelta
 }
 
 func isActiveOrder(o *orderState) bool {

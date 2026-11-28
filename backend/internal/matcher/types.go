@@ -14,6 +14,14 @@ const (
 	MaxFillsPerBatch = 16
 	// MaxOrderShares is the protective per-order int64 size bound.
 	MaxOrderShares int64 = 1_000_000_000_000_000
+	// MaxLevelShares is the anti-abuse aggregate depth bound for one normalized
+	// price level. It is deliberately far beyond plausible economic use: one
+	// share is 1e6 minimal units, so this is 1.024 trillion shares at a single
+	// tick (up to roughly 1.024 trillion MockUSD of notional at price 1),
+	// equivalent to 1,024 maximum-sized orders. At the same time the exact
+	// aggregate is bounded by 1.024e18, about 11% of math.MaxInt64, so int64
+	// depth accounting cannot overflow. This is not a business limit.
+	MaxLevelShares int64 = 1_024 * MaxOrderShares
 )
 
 // TokenSide identifies which outcome token the original signed order trades.
@@ -64,6 +72,7 @@ const (
 	RejectDuplicate     = "DUPLICATE"
 	RejectBadTIF        = "BAD_TIF"
 	RejectFOKUnfilled   = "FOK_UNFILLED"
+	RejectLevelFull     = "LEVEL_FULL"
 	RejectUnknownOrder  = "UNKNOWN_ORDER"
 	RejectUnknownBatch  = "UNKNOWN_BATCH"
 	RejectBadRestores   = "BAD_RESTORES"

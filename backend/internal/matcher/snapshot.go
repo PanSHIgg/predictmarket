@@ -294,9 +294,23 @@ func RestoreSnapshot(snapshot Snapshot) (*Engine, error) {
 				previousAcceptedSeq = o.acceptedSeq
 				o.element = lvl.queue.PushBack(o)
 				queued[hash] = true
+				// Snapshot input is untrusted even though fixed engines cannot create
+				// an over-cap level. Reject rather than tolerate it: allowing the
+				// aggregate to be constructed first could wrap int64 arithmetic and
+				// would reintroduce exactly the corrupt depth this bound exists to
+				// prevent.
+				if !book.canAddDepth(levelSnapshot.Side, levelSnapshot.Tick, o.unmatched) {
+					return nil, fmt.Errorf("matcher: snapshot level %s/%d exceeds aggregate depth cap", levelSnapshot.Side, levelSnapshot.Tick)
+				}
 				lvl.unmatched += o.unmatched
 				if isActiveOrder(o) {
+					if lvl.activeUnmatched < 0 || lvl.activeUnmatched > MaxLevelShares-o.unmatched {
+						return nil, fmt.Errorf("matcher: snapshot level %s/%d exceeds active depth cap", levelSnapshot.Side, levelSnapshot.Tick)
+					}
 					lvl.activeUnmatched += o.unmatched
+					if lvl.activeUnmatched > lvl.unmatched {
+						return nil, fmt.Errorf("matcher: snapshot level %s/%d active depth exceeds total depth", levelSnapshot.Side, levelSnapshot.Tick)
+					}
 					o.activeElement = lvl.activeQueue.PushBack(o)
 				}
 				heap.Push(&book.expiry, expiryEntry{deadline: o.deadlineUnix, order: o})

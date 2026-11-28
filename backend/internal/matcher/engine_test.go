@@ -1101,8 +1101,8 @@ func assertEngineInvariants(t *testing.T, e *Engine) {
 		for _, side := range []BookSide{BID, ASK} {
 			for tick := TickMin; tick <= TickMax; tick++ {
 				lvl := book.level(side, uint8(tick))
-				if lvl.unmatched < 0 || lvl.activeUnmatched < 0 || lvl.activeUnmatched > lvl.unmatched {
-					t.Fatalf("negative or inverted level aggregate %s %s/%d", conditionID, side, tick)
+				if lvl.unmatched < 0 || lvl.unmatched > MaxLevelShares || lvl.activeUnmatched < 0 || lvl.activeUnmatched > lvl.unmatched {
+					t.Fatalf("negative, over-cap, or inverted level aggregate %s %s/%d", conditionID, side, tick)
 				}
 				var depth, active int64
 				var previousSeq uint64
