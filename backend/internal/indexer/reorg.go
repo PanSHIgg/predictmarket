@@ -57,7 +57,12 @@ func planReorg(initial, floor uint64, storedAt storedLookup, chainAt chainLookup
 		}
 
 		if chain != nil && higher != nil && higher.Number == height+1 && higher.ParentHash != chain.Hash {
-			return reorgPlan{}, fmt.Errorf("inconsistent chain observations: header %d does not parent header %d", height, height+1)
+			// Each height is an independent observation. A reorg landing between
+			// two consecutive reads — or a load-balanced endpoint switching nodes
+			// at different reorg stages — can make the lower header incompatible
+			// with the child already read. The plan is still purely in memory, so
+			// the safe recovery is to abandon this round and resample the chain.
+			return reorgPlan{}, transientChainErrorf("inconsistent chain observations: header %d does not parent header %d", height, height+1)
 		}
 		if chain == nil && higher != nil {
 			// Heights above the first replacement header may legitimately be
@@ -66,7 +71,7 @@ func planReorg(initial, floor uint64, storedAt storedLookup, chainAt chainLookup
 			// node is transiently inconsistent or pruned, not that the chain
 			// diverged. Treating it as divergence would retire the true common
 			// ancestor and splice headers across the hole into a hybrid chain.
-			return reorgPlan{}, fmt.Errorf("chain observation gap: header %d missing below observed header %d", height, higher.Number)
+			return reorgPlan{}, transientChainErrorf("chain observation gap: header %d missing below observed header %d", height, higher.Number)
 		}
 
 		if stored != nil && chain != nil && stored.Hash == chain.Hash {

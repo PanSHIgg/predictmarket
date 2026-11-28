@@ -424,6 +424,152 @@ func TestRunRetriesMissingHeaderAfterHeadSample(t *testing.T) {
 	}
 }
 
+// walkRaceSource reproduces a reorg landing in the middle of planReorg's
+// downward walk: height 4 is read from the replacement fork, then block 3 is
+// corrupted before its own read. The two answers cannot belong to one canonical
+// chain, exactly what a reorg or a load-balanced pair of nodes at different
+// reorg stages can produce across separate RPC reads. The swap happens exactly
+// once so a test can distinguish the transient round from the later healed chain.
+type walkRaceSource struct {
+	*fakeSource
+	mu          sync.Mutex
+	armed       bool
+	triggered   bool
+	corruptedAt map[uint64]Header
+	corruptHead uint64
+}
+
+func (s *walkRaceSource) HeaderByNumber(ctx context.Context, number uint64) (*Header, error) {
+	header, err := s.fakeSource.HeaderByNumber(ctx, number)
+	if err != nil || header == nil || number != 4 {
+		return header, err
+	}
+	s.mu.Lock()
+	if s.armed && !s.triggered {
+		s.triggered = true
+		s.fakeSource.setChain(s.corruptedAt, s.corruptHead)
+	}
+	s.mu.Unlock()
+	return header, nil
+}
+
+func (s *walkRaceSource) arm() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.armed = true
+}
+
+func (s *walkRaceSource) wasTriggered() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.triggered
+}
+
+// TestRunRetriesMidWalkReorgObservation is the regression test for a reorg
+// that lands after reconcile has read replacement block 4 but before it reads
+// block 3. That inconsistency is discovered before any database write, so Run
+// must abandon only the round, back off, and resample; exiting strands every
+// worker confirmation until an operator happens to restart the indexer.
+func TestRunRetriesMidWalkReorgObservation(t *testing.T) {
+	const chainID = int64(910124)
+	db, ctx := integrationDB(t, chainID)
+	scope := "run-walk-transient-race"
+
+	shared, sharedTip := makeBranch(1, 3, 0x34, common.Hash{})
+	forkA, _ := makeBranch(4, 5, 0xa5, sharedTip)
+	forkB, _ := makeBranch(4, 5, 0xb5, sharedTip)
+	oldCanonical := mergeChain(shared, forkA)
+	newCanonical := mergeChain(shared, forkB)
+	corrupted := copyChain(newCanonical)
+	corrupted3 := corrupted[3]
+	corrupted3.Hash = testHash(0x99, 3)
+	corrupted[3] = corrupted3
+
+	fake := newFakeSource()
+	fake.setChain(oldCanonical, 5)
+	source := &walkRaceSource{
+		fakeSource:  fake,
+		corruptedAt: corrupted,
+		corruptHead: 5,
+	}
+	chainIndexer := mustIndexer(t, db, source, chainID, scope, 1, testAddress(0xd3))
+
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	runDone := make(chan error, 1)
+	go func() { runDone <- chainIndexer.Run(runCtx) }()
+
+	waitForCheckpoint(t, ctx, db, chainID, scope, 5)
+
+	// A caught-up indexer never reads height 4, so arming before installing
+	// the replacement cannot fire early: the first armed height-4 read is the
+	// downward reconcile walk triggered by the fork-B tip mismatch.
+	source.arm()
+	source.setChain(newCanonical, 5)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for !source.wasTriggered() {
+		select {
+		case err := <-runDone:
+			t.Fatalf("Run exited before the mid-walk race even triggered: %v", err)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("mid-walk race did not trigger")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	// Before the fix the inconsistent parent observation is a plain error and
+	// Run sends it on runDone here. A transient classification instead keeps
+	// retrying while the chain is still corrupted.
+	select {
+	case err := <-runDone:
+		t.Fatalf("Run exited on a transient mid-walk chain observation: %v", err)
+	case <-time.After(150 * time.Millisecond):
+	}
+
+	// Healing the same replacement fork must be enough: the next consistent
+	// round walks to ancestor 3, retires fork A, and replays fork B without a
+	// process restart.
+	source.setChain(newCanonical, 5)
+	deadline = time.Now().Add(5 * time.Second)
+	for {
+		select {
+		case err := <-runDone:
+			t.Fatalf("Run exited while recovering from the mid-walk race: %v", err)
+		default:
+		}
+		checkpoint, err := store.GetCheckpoint(ctx, db.Pool, chainID, scope)
+		requireNoError(t, err)
+		if checkpoint != nil && checkpoint.BlockNumber == 5 && checkpoint.BlockHash == forkB[5].Hash.Hex() {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("checkpoint did not recover to fork-B block 5 within deadline: %+v", checkpoint)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	for number := uint64(4); number <= 5; number++ {
+		canonical, err := store.CanonicalBlockAt(ctx, db.Pool, chainID, int64(number))
+		requireNoError(t, err)
+		if canonical == nil || canonical.Hash != forkB[number].Hash.Hex() {
+			t.Fatalf("canonical block %d=%+v, want replacement %s", number, canonical, forkB[number].Hash.Hex())
+		}
+	}
+
+	cancel()
+	select {
+	case err := <-runDone:
+		if err != nil {
+			t.Fatalf("Run returned error after cancel: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Run did not stop after cancel")
+	}
+}
+
 // TestRunRetriesReceiptHeaderMismatchRace is the regression test for the
 // reverse reorg observation order: the header read returns fork-A block N,
 // then the transaction is re-included in fork-B block N before the receipt

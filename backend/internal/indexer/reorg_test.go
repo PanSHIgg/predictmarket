@@ -27,13 +27,14 @@ func TestPlanReorg(t *testing.T) {
 	}
 
 	tests := []struct {
-		name         string
-		setup        func() fixture
-		wantAncestor uint64
-		wantHas      bool
-		wantRestart  uint64
-		wantHeights  []uint64
-		wantErr      bool
+		name          string
+		setup         func() fixture
+		wantAncestor  uint64
+		wantHas       bool
+		wantRestart   uint64
+		wantHeights   []uint64
+		wantErr       bool
+		wantTransient bool
 	}{
 		{
 			name:         "shallow fork",
@@ -114,7 +115,29 @@ func TestPlanReorg(t *testing.T) {
 			wantHeights:  nil,
 		},
 		{
-			name: "inconsistent chain observations are rejected",
+			name: "stored lookup height mismatch is not transient",
+			setup: func() fixture {
+				base := buildFixture()
+				broken := base.stored[10]
+				broken.Number = 9
+				base.stored[10] = broken
+				return base
+			},
+			wantErr: true,
+		},
+		{
+			name: "chain lookup height mismatch is not transient",
+			setup: func() fixture {
+				base := buildFixture()
+				broken := base.chain[10]
+				broken.Number = 9
+				base.chain[10] = broken
+				return base
+			},
+			wantErr: true,
+		},
+		{
+			name: "inconsistent chain observations are transiently rejected",
 			setup: func() fixture {
 				base := buildFixture()
 				broken := base.chain[9]
@@ -122,7 +145,26 @@ func TestPlanReorg(t *testing.T) {
 				base.chain[9] = broken
 				return base
 			},
-			wantErr: true,
+			wantErr:       true,
+			wantTransient: true,
+		},
+		{
+			name: "chain observation gap below an observed header is transiently rejected",
+			setup: func() fixture {
+				shared, sharedTip := makeBranch(1, 3, 0x00, common.Hash{})
+				oldFork, _ := makeBranch(4, 5, 0xa8, sharedTip)
+				newFork, _ := makeBranch(4, 5, 0xb8, sharedTip)
+				chain := mergeChain(shared, newFork)
+				delete(chain, 3)
+				return fixture{
+					initial: 5,
+					floor:   1,
+					stored:  storedChain(mergeChain(shared, oldFork)),
+					chain:   chain,
+				}
+			},
+			wantErr:       true,
+			wantTransient: true,
 		},
 	}
 
@@ -147,6 +189,9 @@ func TestPlanReorg(t *testing.T) {
 			if test.wantErr {
 				if err == nil {
 					t.Fatal("planReorg succeeded, want error")
+				}
+				if got := isTransientChainError(err); got != test.wantTransient {
+					t.Fatalf("planReorg error %v transient=%v, want %v", err, got, test.wantTransient)
 				}
 				return
 			}
