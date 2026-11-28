@@ -11,6 +11,7 @@ import type {
   Market,
   MarketEvent,
   OrderStatus,
+  Resolution,
   PlaceOrderRequest,
   PlaceOrderResult,
   SessionInfo,
@@ -47,6 +48,10 @@ interface MockState {
   orders: Map<string, OrderStatus & { outcome: "YES" | "NO" }>;
   fills: Fill[];
   userSubs: Set<(ev: { kind: "order.updated" | "fill.updated"; revision: string }) => void>;
+  /** Stateful collateral and share balances so split/merge/redeem actually move positions. */
+  collateral: bigint;
+  sharePositions: Map<string, { yes: bigint; no: bigint }>;
+  resolutions: Map<string, Resolution>;
 }
 
 const state: MockState = {
@@ -55,7 +60,117 @@ const state: MockState = {
   orders: new Map(),
   fills: [],
   userSubs: new Set(),
+  collateral: units(250),
+  sharePositions: new Map([
+    ["btc150k-yes", { yes: units(10), no: units(4) }],
+    ["artemis-yes", { yes: units(8), no: 0n }],
+    ["fivetrillion-nvda", { yes: 0n, no: units(6) }],
+  ]),
+  resolutions: new Map(),
 };
+
+/** Resolution state for a market, lazily seeded from its trading status. */
+export function resolutionFor(market: Market): Resolution {
+  const existing = state.resolutions.get(market.marketId);
+  if (existing) return existing;
+  const seeded: Resolution =
+    market.status === "OPEN"
+      ? { phase: "TRADING" }
+      : market.status === "RESOLVED"
+        ? { phase: "RESOLVED", winningOutcome: "YES" }
+        : { phase: "AWAITING_PROPOSAL" };
+  state.resolutions.set(market.marketId, seeded);
+  return seeded;
+}
+
+function positionFor(marketId: string): { yes: bigint; no: bigint } {
+  let p = state.sharePositions.get(marketId);
+  if (!p) {
+    p = { yes: 0n, no: 0n };
+    state.sharePositions.set(marketId, p);
+  }
+  return p;
+}
+
+/**
+ * Collateral/position mutations behind the position-ops module. They mirror
+ * the on-chain CTF semantics: split locks collateral 1:1:1 into YES+NO pairs,
+ * merge burns pairs back to collateral, redeem pays winning shares $1 each.
+ */
+export function mockSplit(market: Market, collateralUnits: bigint): void {
+  if (collateralUnits <= 0n) throw new Error("split amount must be positive");
+  if (state.collateral < collateralUnits) throw new Error("insufficient collateral");
+  state.collateral -= collateralUnits;
+  const p = positionFor(market.marketId);
+  p.yes += collateralUnits;
+  p.no += collateralUnits;
+}
+
+export function mockMerge(market: Market, shareUnits: bigint): void {
+  const p = positionFor(market.marketId);
+  if (shareUnits <= 0n) throw new Error("merge amount must be positive");
+  if (p.yes < shareUnits || p.no < shareUnits) throw new Error("need equal YES and NO shares to merge");
+  p.yes -= shareUnits;
+  p.no -= shareUnits;
+  state.collateral += shareUnits;
+}
+
+export function mockRedeemableShares(market: Market): bigint {
+  const resolution = resolutionFor(market);
+  if (resolution.phase !== "RESOLVED" || !resolution.winningOutcome) return 0n;
+  const p = positionFor(market.marketId);
+  return resolution.winningOutcome === "YES" ? p.yes : p.no;
+}
+
+export function mockRedeem(market: Market): bigint {
+  const resolution = resolutionFor(market);
+  if (resolution.phase !== "RESOLVED") throw new Error("market is not resolved yet");
+  const p = positionFor(market.marketId);
+  const winning = resolution.winningOutcome === "YES" ? p.yes : p.no;
+  const losing = resolution.winningOutcome === "YES" ? p.no : p.yes;
+  if (winning === 0n && losing === 0n) throw new Error("no shares to redeem");
+  state.collateral += winning;
+  if (resolution.winningOutcome === "YES") {
+    p.yes = 0n;
+    p.no = 0n;
+  } else {
+    p.yes = 0n;
+    p.no = 0n;
+  }
+  return winning;
+}
+
+/** Demo liveness is two minutes — long enough to feel the window, short enough to finish a demo. */
+const MOCK_LIVENESS_MS = 120_000;
+
+export function mockPropose(market: Market, outcome: "YES" | "NO"): void {
+  const resolution = resolutionFor(market);
+  if (resolution.phase !== "AWAITING_PROPOSAL") throw new Error(`cannot propose while ${resolution.phase}`);
+  state.resolutions.set(market.marketId, {
+    phase: "PROPOSED",
+    proposedOutcome: outcome,
+    livenessEndsAt: new Date(Date.now() + MOCK_LIVENESS_MS).toISOString(),
+  });
+}
+
+export function mockDispute(market: Market): void {
+  const resolution = resolutionFor(market);
+  if (resolution.phase !== "PROPOSED") throw new Error("nothing to dispute");
+  // real flow escalates to the DVM vote; the demo reopens the request instead
+  state.resolutions.set(market.marketId, { phase: "AWAITING_PROPOSAL" });
+}
+
+export function mockResolve(market: Market): void {
+  const resolution = resolutionFor(market);
+  if (resolution.phase !== "PROPOSED") throw new Error("no proposal to resolve");
+  if (resolution.livenessEndsAt && Date.parse(resolution.livenessEndsAt) > Date.now()) {
+    throw new Error("liveness window still open");
+  }
+  state.resolutions.set(market.marketId, {
+    phase: "RESOLVED",
+    winningOutcome: resolution.proposedOutcome ?? "YES",
+  });
+}
 
 function latency(ms = 120): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
@@ -136,6 +251,7 @@ export class MockApiClient implements ApiClient {
       for (const m of e.markets) {
         const s = bookStateFor(findMarket(m.marketId)!);
         m.yesPriceTick = s.mid;
+        m.resolution = resolutionFor(m);
       }
     }
     return { events };
@@ -149,6 +265,7 @@ export class MockApiClient implements ApiClient {
     for (const m of copy.markets) {
       const s = bookStateFor(findMarket(m.marketId)!);
       m.yesPriceTick = s.mid;
+      m.resolution = resolutionFor(m);
     }
     return copy;
   }
@@ -157,7 +274,7 @@ export class MockApiClient implements ApiClient {
     await latency(60);
     const m = findMarket(marketId);
     if (!m) throw new ApiRequestError("MARKET_NOT_FOUND", "no such market", 404);
-    return { ...m };
+    return { ...m, resolution: resolutionFor(m) };
   }
 
   async getBook(conditionId: string): Promise<Book> {
@@ -335,40 +452,32 @@ export class MockApiClient implements ApiClient {
   async positions(): Promise<AccountPositions[]> {
     requireSession();
     await latency(80);
-    const btc = findMarket("btc150k-yes")!;
-    const nvda = findMarket("fivetrillion-nvda")!;
+    const positions = [];
+    for (const event of MOCK_EVENTS) {
+      for (const market of event.markets) {
+        const p = positionFor(market.marketId);
+        if (p.yes === 0n && p.no === 0n) continue;
+        positions.push({
+          marketId: market.marketId,
+          eventId: event.eventId,
+          eventTitle: event.title,
+          outcomeLabel: market.outcomeLabel,
+          yesShares: p.yes.toString(),
+          noShares: p.no.toString(),
+          reservedYesShares: "0",
+          reservedNoShares: "0",
+          redeemable: mockRedeemableShares(market) > 0n,
+          yesPriceTick: market.yesPriceTick,
+        });
+      }
+    }
     return [
       {
         account: state.sessionWallet!,
         accountKind: "EOA",
-        collateral: units(250).toString(),
+        collateral: state.collateral.toString(),
         reservedCollateral: units(12).toString(),
-        positions: [
-          {
-            marketId: btc.marketId,
-            eventId: btc.eventId,
-            eventTitle: "Will Bitcoin close above $150,000 on Dec 31, 2026?",
-            outcomeLabel: "Yes",
-            yesShares: units(10).toString(),
-            noShares: "0",
-            reservedYesShares: "0",
-            reservedNoShares: "0",
-            redeemable: false,
-            yesPriceTick: btc.yesPriceTick,
-          },
-          {
-            marketId: nvda.marketId,
-            eventId: nvda.eventId,
-            eventTitle: "First company to reach a $5 trillion market cap?",
-            outcomeLabel: "Nvidia",
-            yesShares: "0",
-            noShares: units(6).toString(),
-            reservedYesShares: "0",
-            reservedNoShares: "0",
-            redeemable: false,
-            yesPriceTick: nvda.yesPriceTick,
-          },
-        ],
+        positions,
       },
     ];
   }

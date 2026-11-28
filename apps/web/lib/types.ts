@@ -38,6 +38,7 @@ export interface Market {
   signingDomain: SigningDomain;
   /** Mid/last YES price in ticks when the backend can quote it; absent before any trading. */
   yesPriceTick?: number;
+  resolution?: Resolution;
 }
 
 export interface MarketEvent {
@@ -189,4 +190,22 @@ export interface PlaceOrderResult {
   status: OrderStatus;
   matchedShares: string;
   queuedShares: string;
+}
+
+/**
+ * UMA resolution lifecycle for one binary sub-market, as projected by the
+ * backend. TRADING → AWAITING_PROPOSAL once closed; a proposal opens the
+ * liveness window (PROPOSED) which a dispute can interrupt; RESOLVED means the
+ * adapter has written payouts on-chain and redemptions are real.
+ */
+export type ResolutionPhase = "TRADING" | "AWAITING_PROPOSAL" | "PROPOSED" | "DISPUTED" | "RESOLVED";
+
+export interface Resolution {
+  phase: ResolutionPhase;
+  /** Outcome of the pending proposal while PROPOSED/DISPUTED. */
+  proposedOutcome?: "YES" | "NO";
+  /** Final outcome once RESOLVED. */
+  winningOutcome?: "YES" | "NO";
+  /** End of the optimistic liveness window while PROPOSED. */
+  livenessEndsAt?: string;
 }

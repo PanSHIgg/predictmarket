@@ -10,6 +10,8 @@ import type { Market } from "@/lib/types";
 import { OrderBook } from "./order-book";
 import { TradePanel } from "./trade-panel";
 import { MarketOrders } from "./market-orders";
+import { ResolutionPanel } from "./resolution-panel";
+import { SplitPanel } from "./split-panel";
 import { Badge, Skeleton } from "./ui";
 
 /**
@@ -125,6 +127,9 @@ export function EventTerminal({ eventId }: { eventId: string }) {
               )}
             </div>
           </section>
+
+          <ResolutionPanel key={market.marketId} market={market} />
+          <SplitPanel market={market} />
 
           <MarketOrders marketId={market.marketId} />
 

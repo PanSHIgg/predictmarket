@@ -1,11 +1,13 @@
 "use client";
 
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { useState } from "react";
+import { toast } from "sonner";
 import { getApiClient } from "@/lib/client";
 import { formatProb, formatShares, formatTick, formatUsd, shortAddress, shortHash } from "@/lib/format";
-import { SIDE_BUY, type Fill } from "@/lib/types";
+import { getPositionOps } from "@/lib/position-ops";
+import { SIDE_BUY, type Fill, type Market, type Position } from "@/lib/types";
 import { useWallet } from "@/lib/wallet";
 import { Badge, Button, SegmentedControl, Skeleton, Spinner } from "./ui";
 
@@ -100,7 +102,37 @@ function AccountStrip() {
 
 function PositionsTable() {
   const api = getApiClient();
+  const queryClient = useQueryClient();
   const { data, isLoading } = useQuery({ queryKey: ["positions"], queryFn: () => api.positions() });
+
+  // merge burns min(yes, no) pairs back into collateral; redeem pays winning
+  // shares $1 each. both are direct wallet→CTF calls in the real system.
+  const act = useMutation({
+    mutationFn: async (action: { kind: "merge" | "redeem"; position: Position }) => {
+      const p = action.position;
+      // mock ops key off marketId alone; the chain implementation will read
+      // the full market (token ids, condition) from the deployment config
+      const market = { marketId: p.marketId, status: "CLOSED" } as Market;
+      const ops = getPositionOps();
+      if (action.kind === "merge") {
+        const pairUnits = BigInt(p.yesShares) < BigInt(p.noShares) ? BigInt(p.yesShares) : BigInt(p.noShares);
+        await ops.merge(market, pairUnits);
+        return { merged: pairUnits, paid: undefined as bigint | undefined };
+      }
+      const paid = await ops.redeem(market);
+      return { merged: undefined as bigint | undefined, paid };
+    },
+    onSuccess: (result, action) => {
+      if (action.kind === "merge") {
+        toast.success("Positions merged", { description: `${formatShares(result.merged!)} pairs back to ${formatUsd(result.merged!)} collateral` });
+      } else {
+        toast.success("Redeemed", { description: `${formatUsd(result.paid!)} paid out to your collateral balance` });
+      }
+      queryClient.invalidateQueries({ queryKey: ["positions"] });
+    },
+    onError: (e) => toast.error("Operation failed", { description: e instanceof Error ? e.message : "unknown error" }),
+  });
+
   if (isLoading) return <Skeleton className="h-48" />;
   const positions = data?.flatMap((a) => a.positions) ?? [];
   if (positions.length === 0) return <EmptyTable copy="No positions yet — confirmed fills settle into positions here." />;
@@ -115,28 +147,44 @@ function PositionsTable() {
             <th className="py-2 text-right font-medium">Yes shares</th>
             <th className="py-2 text-right font-medium">No shares</th>
             <th className="py-2 text-right font-medium">Mark</th>
-            <th className="px-4 py-2 text-right font-medium">Redeemable</th>
+            <th className="px-4 py-2 text-right font-medium">Actions</th>
           </tr>
         </thead>
         <tbody>
-          {positions.map((p) => (
-            <tr key={p.marketId} className="border-b border-line/60 last:border-0">
-              <td className="max-w-72 px-4 py-2.5">
-                <Link href={`/events/${p.eventId}`} className="line-clamp-1 text-ink hover:text-accent-hover">
-                  {p.eventTitle}
-                </Link>
-              </td>
-              <td className="py-2.5 text-ink-2">{p.outcomeLabel}</td>
-              <td className="tnum py-2.5 text-right text-yes">{formatShares(p.yesShares)}</td>
-              <td className="tnum py-2.5 text-right text-no">{formatShares(p.noShares)}</td>
-              <td className="tnum py-2.5 text-right text-ink-2">
-                {p.yesPriceTick !== undefined ? formatProb(p.yesPriceTick) : "—"}
-              </td>
-              <td className="px-4 py-2.5 text-right">
-                {p.redeemable ? <Badge tone="yes">Redeemable</Badge> : <span className="text-xs text-ink-3">—</span>}
-              </td>
-            </tr>
-          ))}
+          {positions.map((p) => {
+            const mergeable = BigInt(p.yesShares) > 0n && BigInt(p.noShares) > 0n;
+            return (
+              <tr key={p.marketId} className="border-b border-line/60 last:border-0">
+                <td className="max-w-72 px-4 py-2.5">
+                  <Link href={`/events/${p.eventId}`} className="line-clamp-1 text-ink hover:text-accent-hover">
+                    {p.eventTitle}
+                  </Link>
+                </td>
+                <td className="py-2.5 text-ink-2">{p.outcomeLabel}</td>
+                <td className="tnum py-2.5 text-right text-yes">{formatShares(p.yesShares)}</td>
+                <td className="tnum py-2.5 text-right text-no">{formatShares(p.noShares)}</td>
+                <td className="tnum py-2.5 text-right text-ink-2">
+                  {p.yesPriceTick !== undefined ? formatProb(p.yesPriceTick) : "—"}
+                </td>
+                <td className="px-4 py-2.5">
+                  <div className="flex items-center justify-end gap-1.5">
+                    {mergeable && (
+                      <Button size="sm" variant="ghost" disabled={act.isPending} onClick={() => act.mutate({ kind: "merge", position: p })}>
+                        Merge
+                      </Button>
+                    )}
+                    {p.redeemable && (
+                      <Button size="sm" variant="yes" disabled={act.isPending} onClick={() => act.mutate({ kind: "redeem", position: p })}>
+                        {act.isPending ? <Spinner /> : null}
+                        Redeem
+                      </Button>
+                    )}
+                    {!mergeable && !p.redeemable && <span className="text-xs text-ink-3">—</span>}
+                  </div>
+                </td>
+              </tr>
+            );
+          })}
         </tbody>
       </table>
     </section>
