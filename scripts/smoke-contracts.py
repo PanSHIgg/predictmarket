@@ -881,10 +881,11 @@ def exercise(chain, work):
     for question in questions:
         chain.send(admin, neg_exchange, "registerMarket(bytes32,uint16,address)(bytes32)", question, 500, fee_receiver)
 
-    chain.send(bob, usd, "approve(address,uint256)", adapter, 4_000_000, key=bob_key)
+    chain.send(bob, usd, "approve(address,uint256)", adapter, 6_000_000, key=bob_key)
     chain.send(bob, ctf, "setApprovalForAll(address,bool)", adapter, True, key=bob_key)
     for cond in conditions[:2]:
-        chain.send(bob, adapter, "splitPosition(bytes32,uint256)", cond, 2_000_000, key=bob_key)
+        chain.send(bob, adapter, "splitPosition(bytes32,uint256)", cond, 3_000_000, key=bob_key)
+        chain.send(bob, adapter, "mergePositions(bytes32,uint256)", cond, 1_000_000, key=bob_key)
     chain.send(bob, adapter, "convertPositions(bytes32,uint256,uint256)", market, 3, 2_000_000, key=bob_key)
     expect_equal(cash(wcol), 2_000_000, "wrapped collateral underlying")
     expect_equal(cash(bob), 15_528_000, "Bob cash after conversion")
@@ -939,7 +940,7 @@ def exercise(chain, work):
     expect_equal(chain.amount(wcol, "balanceOf(address)(uint256)", ctf), 4_000_000, "CTF wCOL residue")
     expect_equal(cash(wallet) + cash(bob) + cash(fee_receiver), 40_000_000, "user collateral conservation")
     print(
-        "Anvil smoke passed: UMA dispute voting, sponsored redemption, NegRisk conversion and atomic finalization; "
+        "Anvil smoke passed: UMA dispute voting, sponsored redemption, NegRisk split/merge/convert and atomic finalization; "
         "40 MockUSD user funds conserved.",
         flush=True,
     )
