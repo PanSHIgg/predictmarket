@@ -25,6 +25,11 @@ const (
 	// transient chain observation, so even a persistently inconsistent node is
 	// resampled at least this often.
 	maxRetryBackoff = 30 * time.Second
+
+	// receiptSweepBatchSize bounds one keyset batch of unresolved tracked
+	// hashes. Batches are small enough to limit RPC/write latency but large
+	// enough that ordinary sweeps still complete in one database read.
+	receiptSweepBatchSize = 500
 )
 
 // transientChainError classifies chain observations that contradict the head
@@ -466,7 +471,12 @@ func (i *Indexer) fetchBlockReceipts(ctx context.Context, header *Header) ([]sto
 			return nil, err
 		}
 		if row.BlockNumber != blockNumber || row.BlockHash != header.Hash.Hex() {
-			return nil, fmt.Errorf("receipt %s is in block %d/%s, not %d/%s",
+			// The header and receipt were read as separate RPC observations. A
+			// mismatch means a reorg replaced the block between those reads (the
+			// reverse observation order of the missing-header race), not that the
+			// stored checkpoint is corrupt. No write has happened yet, so discard
+			// this round and let the next one resample a fresh head.
+			return nil, transientChainErrorf("receipt %s is in block %d/%s, not %d/%s",
 				txHash.Hex(), row.BlockNumber, row.BlockHash, blockNumber, header.Hash.Hex())
 		}
 		rows = append(rows, row)
@@ -484,6 +494,11 @@ func (i *Indexer) writeBlock(ctx context.Context, header *Header, logs []store.L
 		return fmt.Errorf("begin block %d tx: %w", number, err)
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
+	// Canonical block, log, receipt, and checkpoint mutation must be atomic
+	// relative to worker terminal validation/writes.
+	if err := store.LockChainWrites(ctx, tx, i.cfg.ChainID); err != nil {
+		return err
+	}
 
 	existing, err := store.CanonicalBlockAt(ctx, tx, i.cfg.ChainID, number)
 	if err != nil {
@@ -557,6 +572,11 @@ func (i *Indexer) reconcile(ctx context.Context, tip uint64) (restart uint64, de
 		return 0, 0, fmt.Errorf("begin reorg tx: %w", err)
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
+	// Reorg retirement/checkpoint regression is the canonical-chain mutation
+	// that terminal writes must never straddle.
+	if err := store.LockChainWrites(ctx, tx, i.cfg.ChainID); err != nil {
+		return 0, 0, err
+	}
 	for _, divergence := range plan.Diverged {
 		if divergence.Old != nil {
 			if err := store.MarkBlockNonCanonical(ctx, tx, i.cfg.ChainID, int64(divergence.Height), divergence.Old.Hash.Hex()); err != nil {
@@ -595,61 +615,79 @@ func (i *Indexer) reconcile(ctx context.Context, tip uint64) (restart uint64, de
 // whenever they are missing OR still point at a non-canonical block: a reorg
 // race can make the receipt lookup during block processing temporarily return
 // nil, and skipping the row forever would permanently strand a live transaction
-// against its old reorged-out block.
+// against its old reorged-out block. The missing/non-canonical predicate is
+// evaluated inside PostgreSQL and read in keyset batches, so an idle poll does
+// not transfer retained canonical history and a large backlog never becomes one
+// unbounded RPC/write batch.
 func (i *Indexer) sweepReceipts(ctx context.Context) error {
-	tracked, err := store.ListTrackedTxs(ctx, i.db.Pool, i.cfg.ChainID)
-	if err != nil {
-		return err
-	}
-	txHashes := make([]common.Hash, 0, len(tracked))
-	lookups := make([]string, 0, len(tracked))
-	for _, tx := range tracked {
-		txHash, err := parseHash32(tx.TxHash)
-		if err != nil {
-			i.cfg.Logger.Printf("skipping invalid tracked tx hash %q: %v", tx.TxHash, err)
-			continue
+	after := ""
+	upserted := 0
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
 		}
-		txHashes = append(txHashes, txHash)
-		lookups = append(lookups, tx.TxHash)
-	}
-	if len(txHashes) == 0 {
-		return nil
-	}
-	// One batched query replaces the former per-hash AnyReceipt lookups, so a
-	// poll no longer costs a database round trip per retained hash. RPC work
-	// is then limited to hashes whose receipt is actually missing or still
-	// non-canonical; when nothing needs repair no RPC call is made at all.
-	existing, err := store.ReceiptsByTxHash(ctx, i.db.Pool, i.cfg.ChainID, lookups)
-	if err != nil {
-		return err
-	}
-	var rows []store.Receipt
-	for _, txHash := range txHashes {
-		stored, ok := existing[txHash.Hex()]
-		if ok && stored.Canonical {
-			continue
-		}
-		receipt, err := i.source.TransactionReceipt(ctx, txHash)
+		batch, err := store.TrackedTxsNeedingReceipt(ctx, i.db.Pool, i.cfg.ChainID, after, receiptSweepBatchSize)
 		if err != nil {
 			return err
 		}
-		if receipt == nil {
-			continue
+		if len(batch) == 0 {
+			break
 		}
-		row, err := receiptRow(i.cfg.ChainID, txHash, receipt)
-		if err != nil {
-			return err
+		// Advance the cursor before doing any RPC work. Even an unparsable or
+		// still-pending row cannot cause a loop over the same first batch, while
+		// the next poll always restarts at the empty cursor and retries it.
+		after = batch[len(batch)-1].TxHash
+
+		rows := make([]store.Receipt, 0, len(batch))
+		for _, tx := range batch {
+			txHash, err := parseHash32(tx.TxHash)
+			if err != nil {
+				i.cfg.Logger.Printf("skipping invalid tracked tx hash %q: %v", tx.TxHash, err)
+				continue
+			}
+			receipt, err := i.source.TransactionReceipt(ctx, txHash)
+			if err != nil {
+				return err
+			}
+			if receipt == nil {
+				continue
+			}
+			row, err := receiptRow(i.cfg.ChainID, txHash, receipt)
+			if err != nil {
+				return err
+			}
+			rows = append(rows, row)
 		}
-		rows = append(rows, row)
+		if len(rows) != 0 {
+			if err := i.writeSweptReceipts(ctx, rows); err != nil {
+				return err
+			}
+			upserted += len(rows)
+		}
+		if len(batch) < receiptSweepBatchSize {
+			break
+		}
 	}
-	if len(rows) == 0 {
-		return nil
+	if upserted != 0 {
+		i.cfg.Logger.Printf("receipt sweep upserted %d receipts", upserted)
 	}
+	return nil
+}
+
+func (i *Indexer) writeSweptReceipts(ctx context.Context, rows []store.Receipt) error {
 	dbTx, err := i.db.Pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin receipt sweep tx: %w", err)
 	}
 	defer dbTx.Rollback(ctx) //nolint:errcheck // no-op after commit
+	// Receipt movement is part of the chain fact validated by terminal writes:
+	// moving a receipt to another block can invalidate an already-checked block
+	// hash just as surely as flipping canonicality can. The sweep therefore
+	// shares the same critical section even though it does not mutate
+	// chain_blocks itself. The cost is small because only repair batches write.
+	if err := store.LockChainWrites(ctx, dbTx, i.cfg.ChainID); err != nil {
+		return err
+	}
 	for _, row := range rows {
 		if err := store.UpsertReceipt(ctx, dbTx, row); err != nil {
 			return err
@@ -658,6 +696,5 @@ func (i *Indexer) sweepReceipts(ctx context.Context) error {
 	if err := dbTx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit receipt sweep: %w", err)
 	}
-	i.cfg.Logger.Printf("receipt sweep upserted %d receipts", len(rows))
 	return nil
 }

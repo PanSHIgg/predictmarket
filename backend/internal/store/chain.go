@@ -54,6 +54,23 @@ type TrackedTx struct {
 
 func hexlower(value string) string { return strings.ToLower(value) }
 
+// LockChainWrites serializes canonical-chain mutations with worker terminal
+// writes for one chain. It must be the first database operation in an explicit
+// transaction: pg_advisory_xact_lock is released by that transaction's commit
+// or rollback, so no operator cleanup or lock-table leak is possible. Positive
+// chain IDs are mapped into the negative advisory-lock key space by simple
+// negation, an injective mapping that cannot collide with the positive migration
+// lock ID; chain IDs share a lock only with themselves.
+func LockChainWrites(ctx context.Context, tx pgx.Tx, chainID int64) error {
+	if chainID <= 0 {
+		return fmt.Errorf("chain id %d is invalid for chain-write lock", chainID)
+	}
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, -chainID); err != nil {
+		return fmt.Errorf("acquire chain-write lock for chain %d: %w", chainID, err)
+	}
+	return nil
+}
+
 // UpsertCanonicalBlock inserts a canonical block header or re-marks an
 // existing row canonical after a re-reorg. Conflicts on a different hash at
 // the same height are impossible by construction of the primary key.

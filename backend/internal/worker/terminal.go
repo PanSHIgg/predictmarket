@@ -35,6 +35,16 @@ func (e *executor) writeTerminalResult(ctx context.Context, expect terminalRecei
 	}
 	defer dbTx.Rollback(ctx) //nolint:errcheck // rollback after commit is a no-op
 
+	// Terminal validation and its business mutation form one critical section
+	// with canonical-chain mutations. Taking the transaction-scoped chain lock
+	// before any read means an in-flight indexer write either commits first (and
+	// is visible to validation under READ COMMITTED) or waits until this terminal
+	// transaction commits, so validation can never be separated from its write by
+	// a concurrent chain update.
+	if err := store.LockChainWrites(ctx, dbTx, e.chainID); err != nil {
+		return err
+	}
+
 	validate := func() error {
 		return e.validateTerminalReceipt(ctx, dbTx, expect)
 	}
