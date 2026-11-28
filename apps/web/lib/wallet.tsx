@@ -3,7 +3,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { createWalletClient, custom, http, type Account, type WalletClient } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
-import { anvil } from "viem/chains";
+import { chain, chainRpcUrl } from "./chain";
 import { getApiClient } from "./client";
 import type { Order, SigningDomain } from "./types";
 
@@ -106,28 +106,28 @@ export function WalletProvider({ children }: { children: ReactNode }) {
       if (!accounts?.length) throw new Error("wallet returned no accounts");
       const walletClient = createWalletClient({
         account: accounts[0] as `0x${string}`,
-        chain: anvil,
+        chain,
         transport: custom(eth as Parameters<typeof custom>[0]),
       });
       // the local stack only exists on anvil 31337; nudge the wallet onto it
       const currentChain = await walletClient.getChainId();
-      if (currentChain !== anvil.id) {
+      if (currentChain !== chain.id) {
         try {
-          await walletClient.switchChain({ id: anvil.id });
+          await walletClient.switchChain({ id: chain.id });
         } catch {
-          await walletClient.addChain({ chain: anvil });
-          await walletClient.switchChain({ id: anvil.id });
+          await walletClient.addChain({ chain });
+          await walletClient.switchChain({ id: chain.id });
         }
       }
       const account = accounts[0] as `0x${string}`;
       setClient(walletClient);
       setAddress(account);
-      setChainId(anvil.id);
+      setChainId(chain.id);
 
       // SIWE session handshake
       setStatus("signing-in");
       const api = getApiClient();
-      const challenge = await api.challenge(account, anvil.id);
+      const challenge = await api.challenge(account, chain.id);
       const signature = await walletClient.signMessage({ account, message: challenge.message });
       await api.createSession(challenge.message, signature);
       setStatus("signed-in");
@@ -151,16 +151,16 @@ export function WalletProvider({ children }: { children: ReactNode }) {
       const account = privateKeyToAccount(test.key as `0x${string}`);
       const walletClient = createWalletClient({
         account,
-        chain: anvil,
-        transport: http(anvil.rpcUrls.default.http[0]),
+        chain,
+        transport: http(chainRpcUrl),
       });
       setClient(walletClient);
       setAddress(account.address);
-      setChainId(anvil.id);
+      setChainId(chain.id);
       setTestAccountLabel(test.label);
       setStatus("signing-in");
       const api = getApiClient();
-      const challenge = await api.challenge(account.address, anvil.id);
+      const challenge = await api.challenge(account.address, chain.id);
       const signature = await walletClient.signMessage({ account, message: challenge.message });
       await api.createSession(challenge.message, signature);
       setStatus("signed-in");
