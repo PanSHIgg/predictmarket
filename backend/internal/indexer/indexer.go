@@ -5,6 +5,7 @@ package indexer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"math"
@@ -19,7 +20,35 @@ const (
 	defaultScope            = "default"
 	defaultPollInterval     = 500 * time.Millisecond
 	defaultProgressInterval = 100
+
+	// maxRetryBackoff caps the exponential delay between rounds that end on a
+	// transient chain observation, so even a persistently inconsistent node is
+	// resampled at least this often.
+	maxRetryBackoff = 30 * time.Second
 )
+
+// transientChainError classifies chain observations that contradict the head
+// sampled in the same round: a height returned by eth_blockNumber whose
+// header has already vanished, almost always because a reorg shortened or
+// replaced the chain between the two RPC reads. It is retryable by
+// construction — the next round samples a fresh head — unlike persistent
+// failures such as a corrupted checkpoint or malformed chain data, which must
+// still stop the indexer.
+type transientChainError struct {
+	err error
+}
+
+func (e *transientChainError) Error() string { return e.err.Error() }
+func (e *transientChainError) Unwrap() error { return e.err }
+
+func transientChainErrorf(format string, args ...any) error {
+	return &transientChainError{err: fmt.Errorf(format, args...)}
+}
+
+func isTransientChainError(err error) bool {
+	var target *transientChainError
+	return errors.As(err, &target)
+}
 
 // Config controls one indexer instance. StartBlock is normally the deployment
 // block from the contract manifest; blocks before it are outside the indexed
@@ -90,17 +119,28 @@ func New(db *store.DB, source Source, cfg Config) (*Indexer, error) {
 	return &Indexer{db: db, source: source, cfg: cfg}, nil
 }
 
-// Run synchronizes until ctx is canceled or a sync error occurs. Context
-// cancellation is a graceful shutdown and returns nil.
+// Run synchronizes until ctx is canceled or a non-recoverable sync error
+// occurs. Context cancellation is a graceful shutdown and returns nil.
+// Transient chain observations do not stop the indexer: the committed
+// checkpoint is already consistent, so Run keeps it, backs off, and resamples
+// a fresh head instead of exiting and stranding workers until a restart.
 func (i *Indexer) Run(ctx context.Context) error {
+	transientFailures := 0
 	for {
-		if err := i.SyncOnce(ctx); err != nil {
+		err := i.SyncOnce(ctx)
+		if err != nil {
 			if ctx.Err() != nil {
 				return nil
 			}
-			return err
+			if !isTransientChainError(err) {
+				return err
+			}
+			transientFailures++
+			i.cfg.Logger.Printf("transient chain observation (consecutive=%d): %v", transientFailures, err)
+		} else {
+			transientFailures = 0
 		}
-		timer := time.NewTimer(i.cfg.PollInterval)
+		timer := time.NewTimer(i.retryBackoff(transientFailures))
 		select {
 		case <-ctx.Done():
 			timer.Stop()
@@ -110,10 +150,31 @@ func (i *Indexer) Run(ctx context.Context) error {
 	}
 }
 
+// retryBackoff doubles the poll interval per consecutive transient failure,
+// never below the configured poll interval and never above maxRetryBackoff.
+// The first retry is quick because reorg-induced inconsistencies normally
+// resolve within a block or two; the cap keeps a broken node from hot-looping.
+func (i *Indexer) retryBackoff(consecutiveTransients int) time.Duration {
+	delay := i.cfg.PollInterval
+	for n := 1; n < consecutiveTransients && delay < maxRetryBackoff; n++ {
+		delay *= 2
+	}
+	if delay > maxRetryBackoff {
+		delay = maxRetryBackoff
+	}
+	if delay < i.cfg.PollInterval {
+		delay = i.cfg.PollInterval
+	}
+	return delay
+}
+
 // SyncOnce performs one polling round without sleeping: startup validation,
 // tip reorg detection, all currently available blocks, and the tracked-receipt
 // sweep. It is exported so supervisors and integration tests can drive the
-// engine deterministically.
+// engine deterministically. Errors satisfying isTransientChainError are stale
+// chain observations from a head sample overtaken by a reorg; callers driving
+// the loop themselves should retry them against a fresh round rather than
+// treating them as fatal.
 func (i *Indexer) SyncOnce(ctx context.Context) error {
 	if err := i.initialize(ctx); err != nil {
 		return err
@@ -307,7 +368,12 @@ func (i *Indexer) processBlock(ctx context.Context, number uint64) (next uint64,
 		return number, false, err
 	}
 	if header == nil {
-		return number, false, fmt.Errorf("block %d not found", number)
+		// processBlock only runs for heights at or below the head sampled in
+		// this round, so a consistent node must have the header. Its absence
+		// means the chain shrank under the sample — a transient observation,
+		// not a persistent failure, so the round is abandoned and retried
+		// against a fresh head instead of stopping the indexer.
+		return number, false, transientChainErrorf("block %d not found below the sampled head", number)
 	}
 	if header.Number != number {
 		return number, false, fmt.Errorf("requested block %d but received %d", number, header.Number)
@@ -329,11 +395,7 @@ func (i *Indexer) processBlock(ctx context.Context, number uint64) (next uint64,
 		return restart, false, nil
 	}
 
-	tracked, err := store.ListTrackedTxs(ctx, i.db.Pool, i.cfg.ChainID)
-	if err != nil {
-		return number, false, err
-	}
-	receipts, err := i.fetchBlockReceipts(ctx, header, tracked)
+	receipts, err := i.fetchBlockReceipts(ctx, header)
 	if err != nil {
 		return number, false, err
 	}
@@ -351,8 +413,25 @@ func (i *Indexer) processBlock(ctx context.Context, number uint64) (next uint64,
 	return number + 1, true, nil
 }
 
-func (i *Indexer) fetchBlockReceipts(ctx context.Context, header *Header, tracked []store.TrackedTx) ([]store.Receipt, error) {
-	if len(tracked) == 0 || len(header.TxHashes) == 0 {
+// fetchBlockReceipts loads the receipts of tracked transactions included in
+// this block. The tracking set is intersected with the block's transaction
+// hashes inside the query, so the database work is proportional to the block
+// rather than to the retained tracking history. Anything missed here — a hash
+// tracked only after its block was processed, or a receipt lookup lost to a
+// reorg race — is still covered by the sweep.
+func (i *Indexer) fetchBlockReceipts(ctx context.Context, header *Header) ([]store.Receipt, error) {
+	if len(header.TxHashes) == 0 {
+		return nil, nil
+	}
+	candidates := make([]string, len(header.TxHashes))
+	for index, txHash := range header.TxHashes {
+		candidates[index] = txHash.Hex()
+	}
+	tracked, err := store.TrackedTxsMatching(ctx, i.db.Pool, i.cfg.ChainID, candidates)
+	if err != nil {
+		return nil, err
+	}
+	if len(tracked) == 0 {
 		return nil, nil
 	}
 	wanted := make(map[common.Hash]bool, len(tracked))
@@ -522,18 +601,32 @@ func (i *Indexer) sweepReceipts(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	var rows []store.Receipt
+	txHashes := make([]common.Hash, 0, len(tracked))
+	lookups := make([]string, 0, len(tracked))
 	for _, tx := range tracked {
 		txHash, err := parseHash32(tx.TxHash)
 		if err != nil {
 			i.cfg.Logger.Printf("skipping invalid tracked tx hash %q: %v", tx.TxHash, err)
 			continue
 		}
-		existing, err := store.AnyReceipt(ctx, i.db.Pool, i.cfg.ChainID, tx.TxHash)
-		if err != nil {
-			return err
-		}
-		if existing != nil && existing.Canonical {
+		txHashes = append(txHashes, txHash)
+		lookups = append(lookups, tx.TxHash)
+	}
+	if len(txHashes) == 0 {
+		return nil
+	}
+	// One batched query replaces the former per-hash AnyReceipt lookups, so a
+	// poll no longer costs a database round trip per retained hash. RPC work
+	// is then limited to hashes whose receipt is actually missing or still
+	// non-canonical; when nothing needs repair no RPC call is made at all.
+	existing, err := store.ReceiptsByTxHash(ctx, i.db.Pool, i.cfg.ChainID, lookups)
+	if err != nil {
+		return err
+	}
+	var rows []store.Receipt
+	for _, txHash := range txHashes {
+		stored, ok := existing[txHash.Hex()]
+		if ok && stored.Canonical {
 			continue
 		}
 		receipt, err := i.source.TransactionReceipt(ctx, txHash)

@@ -13,6 +13,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 
 	"predictmarket/internal/store"
+	"predictmarket/internal/testutil"
 )
 
 func integrationDB(t *testing.T, chainID int64) (*store.DB, context.Context) {
@@ -22,6 +23,12 @@ func integrationDB(t *testing.T, chainID int64) (*store.DB, context.Context) {
 		t.Skip("TEST_DATABASE_URL is not set")
 	}
 	ctx := context.Background()
+	// Isolate per package so concurrently running store/worker package tests
+	// can never share chain rows with this one, whatever chain ids they pick.
+	databaseURL, err := testutil.IsolateDatabase(ctx, databaseURL, "predictmarket_indexer_it")
+	if err != nil {
+		t.Fatalf("isolate test database: %v", err)
+	}
 	db, err := store.Open(ctx, databaseURL)
 	if err != nil {
 		t.Fatalf("open test database: %v", err)
