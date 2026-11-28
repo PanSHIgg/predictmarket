@@ -371,7 +371,7 @@ func bestActiveOrder(book *orderBook, side BookSide) *orderState {
 	if side == BID {
 		for tick := TickMax; tick >= TickMin; tick-- {
 			lvl := book.level(side, uint8(tick))
-			if lvl.activeUnmatched <= 0 {
+			if lvl.activeQueue.Len() == 0 {
 				continue
 			}
 			if front := lvl.activeQueue.Front(); front != nil {
@@ -382,7 +382,7 @@ func bestActiveOrder(book *orderBook, side BookSide) *orderState {
 	}
 	for tick := TickMin; tick <= TickMax; tick++ {
 		lvl := book.level(side, uint8(tick))
-		if lvl.activeUnmatched <= 0 {
+		if lvl.activeQueue.Len() == 0 {
 			continue
 		}
 		if front := lvl.activeQueue.Front(); front != nil {

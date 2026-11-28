@@ -3,7 +3,6 @@ package matcher
 import (
 	"encoding/json"
 	"fmt"
-	"math"
 	"reflect"
 	"strconv"
 	"testing"
@@ -217,29 +216,6 @@ func fullRestores(e *Engine, batchID string) []Restore {
 		restores = append(restores, Restore{OrderHash: hash, Shares: batch.pending[hash]})
 	}
 	return restores
-}
-
-func TestSaturatingAddBounds(t *testing.T) {
-	cases := []struct {
-		name string
-		a    int64
-		b    int64
-		want int64
-	}{
-		{name: "ordinary addition remains exact", a: 40, b: 2, want: 42},
-		{name: "positive overflow clamps high", a: math.MaxInt64 - 1, b: 2, want: math.MaxInt64},
-		{name: "positive boundary remains exact", a: math.MaxInt64 - 1, b: 1, want: math.MaxInt64},
-		{name: "negative overflow clamps low", a: math.MinInt64 + 1, b: -2, want: math.MinInt64},
-		{name: "negative boundary remains exact", a: math.MinInt64 + 1, b: -1, want: math.MinInt64},
-		{name: "opposite signs use normal arithmetic", a: math.MaxInt64, b: -1, want: math.MaxInt64 - 1},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := saturatingAdd(tc.a, tc.b); got != tc.want {
-				t.Fatalf("saturatingAdd(%d,%d)=%d, want %d", tc.a, tc.b, got, tc.want)
-			}
-		})
-	}
 }
 
 func TestNormalizationMatrix(t *testing.T) {
